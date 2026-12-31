@@ -1,21 +1,55 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.soracis.fiveatatime"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="3"
+    android:versionName="1.2">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
-    <!-- Deliberately NO internet permission, no storage permission:
-         ROM folders are granted one-by-one through the system folder
-         picker (SAF) and only ever referenced, never modified. -->
+    <!-- INTERNET is for the opt-in Online features only
+         (RetroAchievements + Guide browser), gated by an in-app toggle
+         that is OFF by default: offline, the app makes zero network
+         calls. No storage permission: ROM folders are granted
+         one-by-one through the system folder picker (SAF) and only
+         ever referenced, never modified. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- See launchable apps (escape-hatch drawer + emulator detection). -->
+    <!-- Package visibility (Android 11+): see the FULL launchable-app set
+         for the escape-hatch drawer and the per-console emulator picker
+         (picker must list every installed app, all consoles),
+         plus VIEW handlers and known emulator packages so detection
+         works even for builds without a launcher entry. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <package android:name="xyz.aethersx2.android" />
+        <package android:name="xyz.aethersx2.tturnip" />
+        <package android:name="xyz.aethersx2.cturnip" />
+        <package android:name="xyz.aethersx2.cpink02" />
+        <package android:name="come.nanodata.armsx2" />
+        <package android:name="com.tahlreth.nethersx2" />
+        <package android:name="org.purei.play" />
+        <package android:name="com.github.stenzek.duckstation" />
+        <package android:name="org.ppsspp.ppsspp" />
+        <package android:name="org.ppsspp.ppssppgold" />
+        <package android:name="org.dolphinemu.dolphinemu" />
+        <package android:name="org.citra.citra_emu" />
+        <package android:name="me.magnum.melonds" />
+        <package android:name="com.dsemu.drastic" />
+        <package android:name="org.mupen64plusae.v3.fzurita" />
+        <package android:name="com.flycast.emulator" />
+        <package android:name="io.recompiled.redream" />
+        <package android:name="org.vita3k.emulator" />
+        <package android:name="dev.eden.eden_emulator" />
+        <package android:name="org.yuzu.yuzu_emu" />
+        <package android:name="com.retroarch.aarch64" />
+        <package android:name="com.retroarch" />
     </queries>
 
     <application
@@ -31,7 +65,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:excludeFromRecents="false"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|density">
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|density|uiMode">
             <!-- Normal app entry, so it can be tested before committing. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -44,5 +78,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- Full-screen per-console emulator picker (v1.1). -->
+        <activity
+            android:name=".AppPickerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|density|uiMode" />
     </application>
 </manifest>

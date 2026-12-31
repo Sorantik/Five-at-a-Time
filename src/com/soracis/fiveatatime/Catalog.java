@@ -224,7 +224,10 @@ final class Catalog {
     static String[] emulatorCandidates(String console) {
         switch (console == null ? "" : console) {
             case "PS2": return new String[]{"xyz.aethersx2.android",
-                "com.tahlreth.nethersx2", "org.pcsx2.emulator"};
+                "xyz.aethersx2.tturnip", "xyz.aethersx2.cturnip",
+                "xyz.aethersx2.cpink02", "come.nanodata.armsx2",
+                "com.tahlreth.nethersx2", "org.purei.play",
+                "org.pcsx2.emulator"};
             case "PS1": return new String[]{"com.github.stenzek.duckstation",
                 "com.retroarch.aarch64", "com.retroarch"};
             case "PSP": return new String[]{"org.ppsspp.ppsspp",
@@ -253,7 +256,12 @@ final class Catalog {
         if (pkg == null) return "Auto";
         switch (pkg) {
             case "xyz.aethersx2.android": return "NetherSX2/AetherSX2";
+            case "xyz.aethersx2.tturnip": return "NetherSX2 Turnip";
+            case "xyz.aethersx2.cturnip": return "NetherSX2 Turnip Classic";
+            case "xyz.aethersx2.cpink02": return "NetherSX2 (Pink/Turnip fix)";
+            case "come.nanodata.armsx2": return "ARMSX2";
             case "com.tahlreth.nethersx2": return "NetherSX2";
+            case "org.purei.play": return "Play!";
             case "org.pcsx2.emulator": return "PCSX2";
             case "com.github.stenzek.duckstation": return "DuckStation";
             case "org.ppsspp.ppsspp": return "PPSSPP";
@@ -273,6 +281,31 @@ final class Catalog {
             case "org.devmiyax.yabause": return "Yaba Sanshiro";
             case "com.retroarch.aarch64": case "com.retroarch": return "RetroArch";
             default: return pkg;
+        }
+    }
+
+    /**
+     * Known explicit emulation activity for a package, or null.
+     * AetherSX2/NetherSX2 family: Daijisho/ES-DE launch
+     * <pkg>/xyz.aethersx2.android.EmulationActivity with ACTION_MAIN and a
+     * "bootPath" string extra (the game URI). A generic ACTION_VIEW to the
+     * package does NOT boot a game — that was the v1.0 PS2 bug.
+     */
+    static String emulatorActivity(String pkg) {
+        if (pkg == null) return null;
+        if (pkg.startsWith("xyz.aethersx2.")) {
+            return "xyz.aethersx2.android.EmulationActivity";
+        }
+        switch (pkg) {
+            case "come.nanodata.armsx2": return "com.armsx2.MainActivity";
+            case "com.github.stenzek.duckstation":
+                return "com.github.stenzek.duckstation.EmulationActivity";
+            case "org.ppsspp.ppsspp": case "org.ppsspp.ppssppgold":
+                return "org.ppsspp.ppsspp.PpssppActivity";
+            case "com.dsemu.drastic": return "com.dsemu.drastic.DraSticActivity";
+            case "org.citra.citra_emu":
+                return "org.citra.citra_emu.activities.EmulationActivity";
+            default: return null;
         }
     }
 

@@ -9,6 +9,8 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -27,8 +29,14 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -38,6 +46,8 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.InputStream;
+import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -57,24 +67,39 @@ import java.util.regex.Pattern;
  * Five at a Time — a tiny home launcher for the AYN Thor.
  * Wake the device, see only your current five games, tap one to play.
  * ROM files are only ever referenced through SAF grants; never moved,
- * renamed, or deleted. No internet, no accounts, all data on-device.
+ * renamed, or deleted. Bookshelf design: the five stand as game-box
+ * spines on a wooden shelf; the focused box pulls out and turns to show
+ * its cover. Online features (RetroAchievements, Guide) are behind an
+ * in-app toggle, OFF by default — offline, the app makes zero network
+ * calls. All state on-device.
  */
 public class MainActivity extends Activity {
     private static final int REQ_TREE = 42;
-    private static final int BG = Color.rgb(10, 10, 18);
-    private static final int PANEL = Color.rgb(22, 22, 36);
-    private static final int INK = Color.rgb(238, 238, 248);
-    private static final int DIM = Color.rgb(165, 165, 190);
-    private static final int GOLD = Color.rgb(255, 190, 0);
+    private static final int REQ_PICK = 43;
+    // Theme-driven colors (bookshelf themes recolor the room; the shelf
+    // interaction is constant). GOLD = theme accent / focus glow.
+    private Theme theme = Theme.ALL[0];
+    private int BG = theme.bg;
+    private int PANEL = theme.panel;
+    private int INK = theme.ink;
+    private int DIM = theme.dim;
+    private int GOLD = theme.accent;
     private static final int GREEN = Color.rgb(110, 230, 130);
 
     private SharedPreferences prefs;
     private JSONObject state;
-    private String screen = "home"; // home | setup | survey | drawer
+    private String screen = "home"; // home | setup | survey | drawer | hits | guide
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Random rng = new Random();
     private StatsPresentation presentation;
     private boolean scanning = false;
+    private String focusedGameId = null;
+    private View focusedCardView = null;
+    private String guideGameId = null;
+    private String guideSource = "gamefaqs";
+    private WebView guideWeb;
+    private String guideMirrorUrl = "";
+    private final Map<String, Bitmap> artCache = new HashMap<>();
 
     // ---------------- state ----------------
     private JSONObject freshState() {
@@ -88,6 +113,8 @@ public class MainActivity extends Activity {
             s.put("mode", "three");
             s.put("pickedConsoles", new JSONArray());
             s.put("emuChoice", new JSONObject());
+            s.put("emuStrategy", new JSONObject());
+            s.put("lastLaunch", "");
             s.put("currentSet", new JSONArray());
             s.put("vetoUsed", false);
             s.put("setCounted", false);
@@ -95,6 +122,23 @@ public class MainActivity extends Activity {
             s.put("finished", new JSONObject());
             s.put("pin", "");
             s.put("setsCompleted", 0);
+            // v1.2 consolidated batch (migration: loadState fills missing
+            // keys from freshState, so v1.0/v1.1 state loads untouched).
+            s.put("theme", "midnight");
+            s.put("accentOverride", 0);
+            s.put("bgOverride", 0);
+            s.put("online", false);
+            s.put("raUser", "");
+            s.put("raKey", "");
+            s.put("raWeight", false);
+            s.put("raCache", new JSONObject());
+            s.put("greatestHits", new JSONArray());
+            s.put("ghSlotsMode", "earn"); // earn | fixed3 | fixed5
+            s.put("lastPlayedId", "");
+            s.put("tonightPickId", "");
+            s.put("notes", new JSONObject());
+            s.put("shortSession", false);
+            s.put("vetoBank", 0);
         } catch (Exception ignored) {}
         return s;
     }
@@ -192,9 +236,27 @@ public class MainActivity extends Activity {
         render();
     }
 
+    private boolean lastSystemNight = true;
+
+    @Override
+    public void onConfigurationChanged(
+            android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // Follow System theme reacts live to dark/light flips.
+        render();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        boolean night = Theme.isSystemNight(this);
+        if (night != lastSystemNight
+                && "system".equals(state.optString("theme", "midnight"))) {
+            lastSystemNight = night;
+            render();
+        } else {
+            lastSystemNight = night;
+        }
         handlePendingSession();
         showPresentation();
         if ("home".equals(screen)) render();
@@ -212,6 +274,10 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if ("guide".equals(screen) && guideWeb != null && guideWeb.canGoBack()) {
+            guideWeb.goBack();
+            return;
+        }
         if (!"home".equals(screen)) {
             screen = "home";
             render();
@@ -249,6 +315,15 @@ public class MainActivity extends Activity {
         try {
             p.put("sessions", p.optInt("sessions") + 1);
             p.put("minutes", p.optInt("minutes") + minutes);
+            String playDay = new SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                .format(new Date());
+            JSONArray playDates = p.optJSONArray("playDates");
+            if (playDates == null) { playDates = new JSONArray(); p.put("playDates", playDates); }
+            boolean daySeen = false;
+            for (int i = 0; i < playDates.length(); i++) {
+                if (playDay.equals(playDates.optString(i))) daySeen = true;
+            }
+            if (!daySeen) playDates.put(playDay);
             if (minutes < 20) {
                 String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US)
                     .format(new Date());
@@ -277,6 +352,8 @@ public class MainActivity extends Activity {
             try {
                 state.put("setCounted", true);
                 state.put("setsCompleted", state.optInt("setsCompleted") + 1);
+                // Veto bank: finishing a set banks an extra veto.
+                state.put("vetoBank", Math.min(3, state.optInt("vetoBank") + 1));
             } catch (Exception ignored) {}
         }
     }
@@ -304,16 +381,16 @@ public class MainActivity extends Activity {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(PANEL);
         bg.setCornerRadius(dp(12));
-        bg.setStroke(dp(1), Color.rgb(70, 70, 105));
+        bg.setStroke(dp(1), theme.cardTrim);
         b.setBackground(bg);
         b.setPadding(dp(16), dp(10), dp(16), dp(10));
         b.setFocusable(true);
         if (click != null) b.setOnClickListener(click);
         b.setOnFocusChangeListener((v, focused) -> {
             GradientDrawable g = new GradientDrawable();
-            g.setColor(focused ? Color.rgb(45, 42, 80) : PANEL);
+            g.setColor(focused ? Theme.lighten(PANEL, 0.18f) : PANEL);
             g.setCornerRadius(dp(12));
-            g.setStroke(dp(focused ? 3 : 1), focused ? GOLD : Color.rgb(70, 70, 105));
+            g.setStroke(dp(focused ? 3 : 1), focused ? GOLD : theme.cardTrim);
             v.setBackground(g);
         });
         return b;
@@ -349,11 +426,22 @@ public class MainActivity extends Activity {
         return g;
     }
 
+    private void applyTheme() {
+        theme = Theme.from(state.optString("theme", "midnight"),
+            state.optInt("accentOverride", 0), state.optInt("bgOverride", 0),
+            Theme.isSystemNight(this));
+        BG = theme.bg; PANEL = theme.panel; INK = theme.ink;
+        DIM = theme.dim; GOLD = theme.accent;
+    }
+
     private void render() {
+        applyTheme();
         switch (screen) {
             case "setup": renderSetup(); break;
             case "survey": renderSurvey(); break;
             case "drawer": renderDrawer(); break;
+            case "hits": renderHits(); break;
+            case "guide": renderGuide(); break;
             default: renderHome(); break;
         }
         updatePresentation();
@@ -363,7 +451,7 @@ public class MainActivity extends Activity {
         LinearLayout root = col();
         GradientDrawable bg = new GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{Color.rgb(16, 14, 34), BG});
+            new int[]{Theme.lighten(BG, 0.12f), BG});
         root.setBackground(bg);
         root.setPadding(dp(20), dp(14), dp(20), dp(14));
 
@@ -373,13 +461,27 @@ public class MainActivity extends Activity {
         // Hidden escape hatch: long-press the title.
         title.setOnLongClickListener(v -> { escapeHatch(); return true; });
         header.addView(title);
-        TextView ver = tv("  v1.0", 13, DIM, false);
+        TextView ver = tv("  v1.2", 13, DIM, false);
         header.addView(ver);
         View spacer = new View(this);
         header.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
+        JSONObject raCache = obj("raCache");
+        if (raCache.optInt("points", -1) >= 0) {
+            Button raChip = btn("🏆 " + raCache.optInt("points") + " pts",
+                v -> { screen = "setup"; render(); });
+            header.addView(raChip);
+            header.addView(tv(" ", 13, DIM, false));
+        }
         if (!"home".equals(screen)) {
             header.addView(btn("⌂ Shelf", v -> { screen = "home"; render(); }));
+            header.addView(tv(" ", 13, DIM, false));
         }
+        header.addView(btn("★ Hits", v -> { screen = "hits"; render(); }));
+        header.addView(tv(" ", 13, DIM, false));
+        header.addView(btn("📖 Guide", v -> { screen = "guide"; render(); }));
+        header.addView(tv(" ", 13, DIM, false));
+        header.addView(btn("🎨 Theme", v -> { screen = "setup"; render(); }));
+        header.addView(tv(" ", 13, DIM, false));
         header.addView(btn("⚙ Setup", v -> { screen = "setup"; render(); }));
         root.addView(header);
 
@@ -434,6 +536,17 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.gravity = Gravity.CENTER_HORIZONTAL;
             mid.addView(draw, lp);
+            JSONObject lastPlayed = gameById(state.optString("lastPlayedId", ""));
+            if (lastPlayed != null) {
+                Button cont = btn("▶ Continue: " + lastPlayed.optString("title"),
+                    v -> launchGame(lastPlayed));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.gravity = Gravity.CENTER_HORIZONTAL;
+                clp.setMargins(0, dp(14), 0, 0);
+                mid.addView(cont, clp);
+            }
             TextView stats = tv(libraryStats(), 15, DIM, false);
             stats.setGravity(Gravity.CENTER);
             stats.setPadding(0, dp(24), 0, 0);
@@ -445,7 +558,13 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // The shelf: five cartridge cards.
+        if (focusedGameId == null || !ids.contains(focusedGameId)) {
+            focusedGameId = ids.get(0);
+            for (String id : ids) {
+                if (!isDone(id)) { focusedGameId = id; break; }
+            }
+        }
+        // The bookshelf: five game-box spines; focused box pulls out.
         boolean landscape = getResources().getDisplayMetrics().widthPixels
             >= getResources().getDisplayMetrics().heightPixels;
         LinearLayout shelf = new LinearLayout(this);
@@ -469,7 +588,7 @@ public class MainActivity extends Activity {
             View plank = new View(this);
             GradientDrawable wood = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{Color.rgb(150, 92, 40), Color.rgb(96, 56, 24)});
+                new int[]{theme.shelf, theme.shelfDark});
             wood.setCornerRadius(dp(6));
             plank.setBackground(wood);
             LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
@@ -483,8 +602,44 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         }
 
+        // Greatest Hits row beneath the shelf (wide cover cards).
+        List<String> hitIds = greatestHitIds();
+        if (!hitIds.isEmpty()) {
+            LinearLayout ghHead = row();
+            ghHead.addView(tv("★ Greatest Hits", 17, INK, true));
+            View ghSpacer = new View(this);
+            ghHead.addView(ghSpacer, new LinearLayout.LayoutParams(0, 1, 1));
+            ghHead.addView(btn("View all ›",
+                v -> { screen = "hits"; render(); }));
+            root.addView(ghHead);
+            android.widget.HorizontalScrollView hsv =
+                new android.widget.HorizontalScrollView(this);
+            LinearLayout ghRow = row();
+            for (String hid : hitIds) {
+                JSONObject hg = gameById(hid);
+                if (hg == null) continue;
+                View mini = greatestHitCard(hg);
+                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                    dp(300), ViewGroup.LayoutParams.WRAP_CONTENT);
+                mlp.setMargins(dp(4), dp(4), dp(4), dp(4));
+                ghRow.addView(mini, mlp);
+            }
+            hsv.addView(ghRow);
+            root.addView(hsv);
+        }
+
         LinearLayout footer = row();
         footer.setGravity(Gravity.CENTER);
+        JSONObject lastPlayed = gameById(state.optString("lastPlayedId", ""));
+        if (lastPlayed != null) {
+            Button cont = btn("▶ Continue: " + lastPlayed.optString("title"),
+                v -> launchGame(lastPlayed));
+            footer.addView(cont);
+            footer.addView(tv("  ", 14, DIM, false));
+        }
+        Button tonightBtn = btn("🎲 Tonight's Pick", v -> tonightsPick());
+        footer.addView(tonightBtn);
+        footer.addView(tv("  ", 14, DIM, false));
         if (allDone()) {
             Button more = btn("🎲  Draw five more", v -> drawSet());
             more.setTextSize(20);
@@ -494,14 +649,17 @@ public class MainActivity extends Activity {
             topUp.setTextSize(18);
             footer.addView(topUp);
         } else {
-            String veto = state.optBoolean("vetoUsed")
-                ? "Veto used for this set"
-                : "One veto left — long-press a card to swap it";
+            int bank = state.optInt("vetoBank");
+            String veto = !state.optBoolean("vetoUsed")
+                ? "One veto left — long-press a box to swap it"
+                : bank > 0 ? "Veto bank: " + bank + " extra swap(s) — long-press a box"
+                : "Veto used for this set";
             footer.addView(tv(veto + "   ·   Long-press a card: beaten / dropped / done",
                 14, DIM, false));
         }
         root.addView(footer);
         setContentView(root);
+        if (focusedCardView != null) focusedCardView.requestFocus();
     }
 
     private View welcomeView() {
@@ -540,6 +698,17 @@ public class MainActivity extends Activity {
     }
 
     private View gameCard(JSONObject game) {
+        return gameCard(game, false);
+    }
+
+    /**
+     * Bookshelf box: unfocused = spine standing on the shelf (vertical
+     * title, console banner/color); focused = pulls out and turns to
+     * face you with the full cover. Flip is rotationY with camera
+     * distance (~280ms total), cancelled cleanly on rapid D-pad moves.
+     * coverOnly (Greatest Hits) always shows the cover.
+     */
+    private View gameCard(JSONObject game, boolean coverOnly) {
         String id = game.optString("id");
         String title = game.optString("title", "Unknown");
         String console = game.optString("console", "Other");
@@ -547,58 +716,122 @@ public class MainActivity extends Activity {
         JSONObject p = progressFor(id);
         String status = p.optString("status", "active");
         boolean done = !"active".equals(status);
+        boolean tonight = id.equals(state.optString("tonightPickId", ""));
+        boolean starred = greatestHitIds().contains(id);
 
-        LinearLayout card = col();
-        card.setPadding(dp(14), dp(12), dp(14), dp(12));
-        card.setBackground(panelBg(PANEL, accent, 2));
+        android.widget.FrameLayout card = new android.widget.FrameLayout(this);
         card.setFocusable(true);
         card.setClickable(true);
-        card.setOnClickListener(v -> launchGame(game));
-        card.setOnLongClickListener(v -> { cardMenu(game); return true; });
-        card.setOnFocusChangeListener((v, focused) -> {
-            v.setBackground(panelBg(focused ? Color.rgb(38, 34, 70) : PANEL,
-                focused ? GOLD : accent, focused ? 4 : 2));
-            v.setScaleX(focused ? 1.03f : 1f);
-            v.setScaleY(focused ? 1.03f : 1f);
-            v.setElevation(focused ? dp(10) : dp(2));
+        card.setCameraDistance(dp(1400));
+        card.setOnClickListener(v -> {
+            if (!coverOnly && !v.isFocused()) {
+                v.requestFocus(); // tap spine = pull it out
+            } else {
+                launchGame(game); // tap cover / A = play
+            }
         });
+        card.setOnLongClickListener(v -> { cardMenu(game); return true; });
 
-        // Cartridge label art: console-colored block, big initial.
-        TextView art = tv(title.isEmpty() ? "?" : title.substring(0, 1).toUpperCase(Locale.US),
+        // ---- spine ----
+        LinearLayout spine = col();
+        spine.setGravity(Gravity.CENTER_HORIZONTAL);
+        GradientDrawable spineBg = new GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            new int[]{darken(accent), accent, darken(accent)});
+        spineBg.setCornerRadius(dp(8));
+        spineBg.setStroke(dp(1), theme.cardTrim);
+        spine.setBackground(spineBg);
+        spine.setPadding(dp(4), dp(10), dp(4), dp(10));
+        TextView spineConsole = tv(console.toUpperCase(Locale.US), 11,
+            Color.rgb(255, 255, 255), true);
+        spineConsole.setGravity(Gravity.CENTER);
+        spineConsole.setMaxLines(2);
+        spine.addView(spineConsole);
+        android.widget.FrameLayout spineTitleWrap =
+            new android.widget.FrameLayout(this);
+        TextView spineTitle = tv(title, 17, Color.rgb(255, 255, 255), true);
+        spineTitle.setGravity(Gravity.CENTER);
+        spineTitle.setMaxLines(1);
+        spineTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        spineTitle.setRotation(-90);
+        android.widget.FrameLayout.LayoutParams stLp =
+            new android.widget.FrameLayout.LayoutParams(dp(300), dp(44),
+                Gravity.CENTER);
+        spineTitleWrap.addView(spineTitle, stLp);
+        spine.addView(spineTitleWrap, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        if (starred) spine.addView(tv("★", 16, GOLD, true));
+        if (done) spine.addView(tv("✓", 16, GREEN, true));
+        if (tonight) spine.addView(tv("🌙", 15, GOLD, true));
+        android.widget.FrameLayout.LayoutParams spineLp =
+            new android.widget.FrameLayout.LayoutParams(dp(84),
+                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL);
+        card.addView(spine, spineLp);
+
+        // ---- cover ----
+        LinearLayout cover = col();
+        cover.setPadding(dp(12), dp(10), dp(12), dp(10));
+        cover.setBackground(panelBg(PANEL, tonight ? GOLD : accent,
+            tonight ? 3 : 2));
+        TextView banner = tv(console.toUpperCase(Locale.US)
+            + (game.optBoolean("demo") ? "  ·  DEMO" : "")
+            + (starred ? "  ★" : "") + (tonight ? "  🌙 TONIGHT" : ""),
+            12, Color.rgb(255, 255, 255), true);
+        banner.setLetterSpacing(0.12f);
+        banner.setGravity(Gravity.CENTER);
+        GradientDrawable bannerBg = new GradientDrawable();
+        bannerBg.setColor(accent);
+        bannerBg.setCornerRadius(dp(6));
+        banner.setBackground(bannerBg);
+        banner.setPadding(dp(6), dp(4), dp(6), dp(4));
+        cover.addView(banner);
+
+        // Box art front when available, generated label art otherwise.
+        android.widget.FrameLayout artWrap = new android.widget.FrameLayout(this);
+        TextView art = tv(title.isEmpty() ? "?"
+            : title.substring(0, 1).toUpperCase(Locale.US),
             54, Color.rgb(12, 12, 22), true);
         art.setGravity(Gravity.CENTER);
         GradientDrawable artBg = new GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             new int[]{accent, darken(accent)});
-        artBg.setCornerRadius(dp(12));
+        artBg.setCornerRadius(dp(10));
         art.setBackground(artBg);
         art.setAlpha(done ? 0.45f : 1f);
+        artWrap.addView(art, new android.widget.FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT));
+        String artUri = game.optString("art", "");
+        if (!artUri.isEmpty()) {
+            ImageView artImg = new ImageView(this);
+            artImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            artImg.setAlpha(done ? 0.55f : 1f);
+            artWrap.addView(artImg, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+            loadArt(artImg, artUri);
+        }
         LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(120));
-        artLp.setMargins(0, 0, 0, dp(10));
-        card.addView(art, artLp);
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(130));
+        artLp.setMargins(0, dp(8), 0, dp(8));
+        cover.addView(artWrap, artLp);
 
-        TextView consoleTv = tv(console.toUpperCase(Locale.US)
-            + (game.optBoolean("demo") ? "  ·  DEMO" : ""), 13, accent, true);
-        consoleTv.setLetterSpacing(0.12f);
-        card.addView(consoleTv);
-
-        TextView titleTv = tv(title, 20, done ? DIM : INK, true);
-        titleTv.setMaxLines(3);
-        titleTv.setPadding(0, dp(4), 0, dp(4));
-        card.addView(titleTv);
-
+        TextView titleTv = tv(title, 19, done ? DIM : INK, true);
+        titleTv.setMaxLines(2);
+        cover.addView(titleTv);
         String genre = Catalog.genreFor(title);
-        if (genre != null) card.addView(tv(genre, 13, DIM, false));
+        String meta = (genre == null ? console : genre + " · " + console);
+        String note = obj("notes").optString(id, "");
+        if (!note.isEmpty()) meta += "  📝";
+        cover.addView(tv(meta, 13, DIM, false));
 
         View spacer = new View(this);
-        card.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1));
+        cover.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1));
 
         if (done) {
             String stamp = "beaten".equals(status) ? "✓ BEATEN"
                 : "dropped".equals(status) ? "✕ DROPPED" : "✓ DONE";
-            TextView s = tv(stamp, 18, GREEN, true);
-            card.addView(s);
+            cover.addView(tv(stamp, 17, GREEN, true));
         } else {
             int bounces = p.optJSONArray("bounces") == null
                 ? 0 : p.optJSONArray("bounces").length();
@@ -606,10 +839,165 @@ public class MainActivity extends Activity {
                 ? "Not started yet"
                 : p.optInt("sessions") + " session(s) · ~"
                     + fmtMinutes(p.optInt("minutes"))
-                    + (bounces > 0 ? " · bounced " + bounces + "/3 nights" : "");
-            card.addView(tv(prog, 13, DIM, false));
-            card.addView(tv("▶  Tap / A to play", 14, GOLD, true));
+                    + (bounces > 0 ? " · bounced " + bounces + "/3" : "");
+            cover.addView(tv(prog, 12, DIM, false));
+            ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(100);
+            bar.setProgress((int) Math.round(progress01(game) * 100));
+            cover.addView(bar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(8)));
+            JSONObject raProg = raProgressFor(id);
+            if (raProg != null && raProg.optInt("total") > 0) {
+                cover.addView(tv("🏆 " + raProg.optInt("earned") + "/"
+                    + raProg.optInt("total") + " achievements", 12, GOLD, true));
+            }
+            cover.addView(tv("▶  Press A to play", 14, GOLD, true));
         }
+        card.addView(cover, new android.widget.FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT));
+
+        boolean startCover = coverOnly || id.equals(focusedGameId);
+        spine.setVisibility(startCover ? View.GONE : View.VISIBLE);
+        cover.setVisibility(startCover ? View.VISIBLE : View.GONE);
+        if (id.equals(focusedGameId) && !coverOnly) focusedCardView = card;
+
+        card.setOnFocusChangeListener((v, focused) -> {
+            if (coverOnly) {
+                v.setScaleX(focused ? 1.03f : 1f);
+                v.setScaleY(focused ? 1.03f : 1f);
+                return;
+            }
+            v.animate().cancel();
+            if (focused) {
+                focusedGameId = id;
+                focusedCardView = v;
+                // Pull out + turn: rotate to edge, swap spine->cover,
+                // rotate back facing you, slightly raised and larger.
+                v.animate().rotationY(88f).setDuration(140)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .withEndAction(() -> {
+                        if (!v.isFocused()) return;
+                        spine.setVisibility(View.GONE);
+                        cover.setVisibility(View.VISIBLE);
+                        v.setRotationY(-88f);
+                        v.animate().rotationY(0f).scaleX(1.05f).scaleY(1.05f)
+                            .translationY(-dp(10)).setDuration(170)
+                            .setInterpolator(new DecelerateInterpolator())
+                            .start();
+                    }).start();
+                v.setElevation(dp(12));
+            } else {
+                v.setRotationY(0f);
+                v.animate().scaleX(1f).scaleY(1f).translationY(0f)
+                    .setDuration(160).start();
+                spine.setVisibility(View.VISIBLE);
+                cover.setVisibility(View.GONE);
+                v.setElevation(dp(2));
+            }
+        });
+        return card;
+    }
+
+    private double progress01(JSONObject game) {
+        JSONObject p = progressFor(game.optString("id"));
+        if (!"active".equals(p.optString("status", "active"))) return 1.0;
+        double byTime = Math.min(1.0, p.optInt("minutes") / 300.0);
+        JSONObject ra = raProgressFor(game.optString("id"));
+        if (ra != null && ra.optInt("total") > 0) {
+            double byRa = (double) ra.optInt("earned") / ra.optInt("total");
+            return Math.max(byTime, byRa);
+        }
+        return byTime;
+    }
+
+    private void loadArt(ImageView target, String artUri) {
+        Bitmap cached = artCache.get(artUri);
+        if (cached != null) { target.setImageBitmap(cached); return; }
+        new Thread(() -> {
+            try (InputStream in = getContentResolver()
+                    .openInputStream(Uri.parse(artUri))) {
+                if (in == null) return;
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                // Need two passes; reopen for the real decode.
+                BitmapFactory.decodeStream(in, null, bounds);
+                int sample = 1;
+                while (bounds.outWidth / sample > 480
+                        || bounds.outHeight / sample > 480) sample *= 2;
+                try (InputStream in2 = getContentResolver()
+                        .openInputStream(Uri.parse(artUri))) {
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inSampleSize = sample;
+                    Bitmap bmp = BitmapFactory.decodeStream(in2, null, opts);
+                    if (bmp != null) {
+                        artCache.put(artUri, bmp);
+                        ui.post(() -> target.setImageBitmap(bmp));
+                    }
+                }
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
+    /** Wide Greatest Hits card (cover thumbnail + progress). */
+    private View greatestHitCard(JSONObject game) {
+        String id = game.optString("id");
+        int accent = Catalog.consoleColor(game.optString("console"));
+        LinearLayout card = row();
+        card.setPadding(dp(10), dp(8), dp(10), dp(8));
+        card.setBackground(panelBg(PANEL, GOLD, 1));
+        card.setFocusable(true);
+        card.setClickable(true);
+        card.setOnClickListener(v -> launchGame(game));
+        card.setOnLongClickListener(v -> { cardMenu(game); return true; });
+        card.setOnFocusChangeListener((v, focused) -> {
+            v.setBackground(panelBg(focused ? Theme.lighten(PANEL, 0.18f) : PANEL,
+                focused ? GOLD : GOLD, focused ? 3 : 1));
+            v.setScaleX(focused ? 1.03f : 1f);
+            v.setScaleY(focused ? 1.03f : 1f);
+        });
+        android.widget.FrameLayout thumbWrap = new android.widget.FrameLayout(this);
+        TextView thumb = tv(game.optString("title", "?").substring(0, 1)
+            .toUpperCase(Locale.US), 30, Color.rgb(12, 12, 22), true);
+        thumb.setGravity(Gravity.CENTER);
+        GradientDrawable tbg = new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR, new int[]{accent, darken(accent)});
+        tbg.setCornerRadius(dp(8));
+        thumb.setBackground(tbg);
+        thumbWrap.addView(thumb, new android.widget.FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT));
+        String artUri = game.optString("art", "");
+        if (!artUri.isEmpty()) {
+            ImageView img = new ImageView(this);
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumbWrap.addView(img, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+            loadArt(img, artUri);
+        }
+        card.addView(thumbWrap, new LinearLayout.LayoutParams(dp(84), dp(84)));
+        LinearLayout texts = col();
+        texts.setPadding(dp(12), 0, 0, 0);
+        texts.addView(tv("★ " + game.optString("title"), 16, INK, true));
+        JSONObject p = progressFor(id);
+        String sub = game.optString("console") + " · ~"
+            + fmtMinutes(p.optInt("minutes")) + " played";
+        JSONObject ra = raProgressFor(id);
+        if (ra != null && ra.optInt("total") > 0) {
+            sub += " · 🏆 " + ra.optInt("earned") + "/" + ra.optInt("total");
+        }
+        texts.addView(tv(sub, 12, DIM, false));
+        ProgressBar bar = new ProgressBar(this, null,
+            android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress((int) Math.round(progress01(game) * 100));
+        texts.addView(bar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(8)));
+        card.addView(texts, new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        card.addView(tv("▶", 20, GOLD, true));
         return card;
     }
 
@@ -628,10 +1016,16 @@ public class MainActivity extends Activity {
             items.add("✓ Mark beaten");
             items.add("✓ Done anyway (counts as done)");
             items.add("✕ Dropped — not for me");
-            if (!state.optBoolean("vetoUsed")) items.add("🎲 Veto — swap this one (once per set)");
+            if (!state.optBoolean("vetoUsed") || state.optInt("vetoBank") > 0) items.add("🎲 Veto — swap this one");
         } else {
             items.add("↩ Put it back in play");
         }
+        items.add(greatestHitIds().contains(id)
+            ? "★ Remove from Greatest Hits" : "★ Add to Greatest Hits");
+        items.add("📖 Guide for this game");
+        items.add("📝 Note" + (obj("notes").optString(id, "").isEmpty()
+            ? "" : " (saved)"));
+        items.add("⏱ How long to beat (manual)");
         items.add("ℹ Emulator info");
         new AlertDialog.Builder(this)
             .setTitle(title)
@@ -649,7 +1043,15 @@ public class MainActivity extends Activity {
                         state.put("setCounted", false);
                     } catch (Exception ignored) {}
                     save(); render();
-                } else if (pick.contains("Emulator")) {
+                } else if (pick.contains("Greatest Hits")) toggleGreatestHit(game);
+                else if (pick.contains("Guide")) {
+                    guideGameId = id;
+                    screen = "guide";
+                    render();
+                }
+                else if (pick.contains("Note")) editNote(game);
+                else if (pick.contains("How long")) editHltb(game);
+                else if (pick.contains("Emulator")) {
                     String console = game.optString("console");
                     toast(console + " → " + emulatorLabelFor(console)
                         + "\nFile: " + game.optString("path", game.optString("title")));
@@ -692,6 +1094,9 @@ public class MainActivity extends Activity {
                 if (game.optString("id").equals(set.optString(i))) {
                     set.put(i, replacement.optString("id"));
                 }
+            }
+            if (state.optBoolean("vetoUsed")) {
+                state.put("vetoBank", Math.max(0, state.optInt("vetoBank") - 1));
             }
             state.put("vetoUsed", true);
         } catch (Exception ignored) {}
@@ -760,11 +1165,29 @@ public class MainActivity extends Activity {
 
     private double weightFor(JSONObject game) {
         String genre = Catalog.genreFor(game.optString("title"));
-        if (genre == null) return 1.2;
-        int pref = obj("survey").optInt(genre, 1); // 2 love, 1 ok, 0 no
-        if (pref == 2) return 4.0;
-        if (pref == 0) return 0.05;
-        return 1.0;
+        double w;
+        if (genre == null) w = 1.2;
+        else {
+            int pref = obj("survey").optInt(genre, 1); // 2 love, 1 ok, 0 no
+            w = pref == 2 ? 4.0 : pref == 0 ? 0.05 : 1.0;
+        }
+        // Optional RA weighting — cached data only, never blocks a draw.
+        if (state.optBoolean("raWeight")) {
+            JSONObject ra = raProgressFor(game.optString("id"));
+            if (ra != null && ra.optInt("total") > 0) {
+                double frac = (double) ra.optInt("earned") / ra.optInt("total");
+                w *= frac >= 0.7 ? 2.5 : 1.8; // near-mastery boost
+            } else if (raHasSet(game)) {
+                w *= 1.8;
+            }
+        }
+        // Short-session mode: favour games with a manual HLTB <= 10h.
+        if (state.optBoolean("shortSession")) {
+            int hltb = progressFor(game.optString("id")).optInt("hltbMinutes", 0);
+            if (hltb > 0 && hltb <= 600) w *= 2.0;
+            else if (hltb > 1800) w *= 0.4;
+        }
+        return w;
     }
 
     private JSONObject weightedPick(List<JSONObject> pool) {
@@ -911,6 +1334,587 @@ public class MainActivity extends Activity {
             .show();
     }
 
+
+    // ---------------- Greatest Hits / Tonight / notes ----------------
+    private List<String> greatestHitIds() {
+        List<String> out = new ArrayList<>();
+        JSONArray a = arr("greatestHits");
+        for (int i = 0; i < a.length(); i++) {
+            String id = a.optString(i);
+            if (gameById(id) != null) out.add(id);
+        }
+        return out;
+    }
+
+    private int greatestHitSlots() {
+        String mode = state.optString("ghSlotsMode", "earn");
+        if ("fixed3".equals(mode)) return 3;
+        if ("fixed5".equals(mode)) return 5;
+        // Earn: start 3, +1 per finished set, cap 5.
+        return Math.min(5, 3 + state.optInt("setsCompleted"));
+    }
+
+    private void toggleGreatestHit(JSONObject game) {
+        String id = game.optString("id");
+        List<String> hits = greatestHitIds();
+        try {
+            if (hits.contains(id)) {
+                hits.remove(id);
+                toast("Removed from Greatest Hits: " + game.optString("title"));
+            } else {
+                if (hits.size() >= greatestHitSlots()) {
+                    toast("Greatest Hits is full (" + hits.size() + "/"
+                        + greatestHitSlots() + " slots). Finish a set to "
+                        + "earn another slot, or set 5 outright in Setup.");
+                    return;
+                }
+                hits.add(id);
+                toast("★ Greatest Hit: " + game.optString("title")
+                    + " (" + hits.size() + "/" + greatestHitSlots() + ")");
+            }
+            JSONArray a = new JSONArray();
+            for (String h : hits) a.put(h);
+            state.put("greatestHits", a);
+        } catch (Exception ignored) {}
+        save(); render();
+    }
+
+    private void tonightsPick() {
+        List<JSONObject> candidates = new ArrayList<>();
+        for (String id : currentSetIds()) {
+            JSONObject g = gameById(id);
+            if (g != null && !isDone(id)) candidates.add(g);
+        }
+        if (candidates.isEmpty()) {
+            toast("No unfinished games in the current five to pick from.");
+            return;
+        }
+        JSONObject pick = candidates.get(rng.nextInt(candidates.size()));
+        try { state.put("tonightPickId", pick.optString("id")); }
+        catch (Exception ignored) {}
+        focusedGameId = pick.optString("id");
+        save();
+        toast("🌙 Tonight's pick: " + pick.optString("title")
+            + " (" + pick.optString("console") + ")");
+        if ("home".equals(screen)) render(); else updatePresentation();
+    }
+
+    private void editNote(JSONObject game) {
+        String id = game.optString("id");
+        EditText input = new EditText(this);
+        input.setHint("Note for this game…");
+        input.setText(obj("notes").optString(id, ""));
+        input.setTextColor(INK);
+        input.setHintTextColor(DIM);
+        new AlertDialog.Builder(this)
+            .setTitle("📝 " + game.optString("title"))
+            .setView(input)
+            .setPositiveButton("Save", (d, w) -> {
+                try {
+                    String text = input.getText().toString().trim();
+                    if (text.isEmpty()) obj("notes").remove(id);
+                    else obj("notes").put(id, text);
+                } catch (Exception ignored) {}
+                save(); render();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private void editHltb(JSONObject game) {
+        String id = game.optString("id");
+        int current = progressFor(id).optInt("hltbMinutes", 0);
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER
+            | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        input.setHint("Hours to beat, e.g. 12 (blank = unknown)");
+        if (current > 0) input.setText(String.valueOf(current / 60.0));
+        input.setTextColor(INK);
+        input.setHintTextColor(DIM);
+        new AlertDialog.Builder(this)
+            .setTitle("⏱ How long to beat — " + game.optString("title"))
+            .setMessage("Your own estimate, stored on-device. Short-session "
+                + "mode (Setup) favours games at 10h or under.")
+            .setView(input)
+            .setPositiveButton("Save", (d, w) -> {
+                try {
+                    String text = input.getText().toString().trim();
+                    int mins = text.isEmpty() ? 0
+                        : (int) Math.round(Double.parseDouble(text) * 60);
+                    progressFor(id).put("hltbMinutes", mins);
+                } catch (Exception ignored) {}
+                save(); render();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    /** Consecutive-day play streak ending today or yesterday. */
+    private int playStreak() {
+        Set<String> days = new HashSet<>();
+        JSONObject all = obj("progress");
+        JSONArray names = all.names();
+        for (int i = 0; names != null && i < names.length(); i++) {
+            JSONObject p = all.optJSONObject(names.optString(i));
+            if (p == null) continue;
+            JSONArray dates = p.optJSONArray("playDates");
+            for (int j = 0; dates != null && j < dates.length(); j++) {
+                days.add(dates.optString(j));
+            }
+        }
+        if (days.isEmpty()) return 0;
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        if (!days.contains(fmt.format(cal.getTime()))) {
+            cal.add(java.util.Calendar.DAY_OF_YEAR, -1);
+            if (!days.contains(fmt.format(cal.getTime()))) return 0;
+        }
+        int streak = 0;
+        while (days.contains(fmt.format(cal.getTime()))) {
+            streak++;
+            cal.add(java.util.Calendar.DAY_OF_YEAR, -1);
+        }
+        return streak;
+    }
+
+    // ---------------- RetroAchievements (online, opt-in) ----------------
+    private JSONObject raProgressFor(String localGameId) {
+        JSONObject cache = obj("raCache");
+        JSONObject progress = cache.optJSONObject("progress");
+        return progress == null ? null : progress.optJSONObject(localGameId);
+    }
+
+    private boolean raHasSet(JSONObject game) {
+        JSONObject cache = obj("raCache");
+        JSONObject titles = cache.optJSONObject("setTitles");
+        if (titles == null) return false;
+        JSONArray list = titles.optJSONArray(game.optString("console"));
+        if (list == null) return false;
+        String norm = RaClient.normalizeTitle(game.optString("title"));
+        for (int i = 0; i < list.length(); i++) {
+            if (norm.equals(list.optString(i))) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Refresh RA cache. ONLY called when the Online toggle is on.
+     * Summary + recent unlocks + match current five/Greatest Hits by
+     * normalized title within console game lists (cached 7 days) +
+     * per-game progress. Key never logged; errors are plain-language.
+     */
+    private void refreshRa(boolean announce) {
+        if (!state.optBoolean("online")) {
+            if (announce) toast("Online features are off — turn them on "
+                + "in Setup → Online / RetroAchievements first.");
+            return;
+        }
+        final String user = state.optString("raUser", "").trim();
+        final String key = state.optString("raKey", "").trim();
+        if (user.isEmpty() || key.isEmpty()) {
+            if (announce) toast("Enter your RetroAchievements username + "
+                + "web API key in Setup first (RA profile → Keys).");
+            return;
+        }
+        if (announce) toast("Refreshing RetroAchievements…");
+        // Snapshot the games we care about on the UI thread.
+        final List<JSONObject> targets = new ArrayList<>();
+        Set<String> seenIds = new HashSet<>();
+        for (String id : currentSetIds()) {
+            JSONObject g = gameById(id);
+            if (g != null && seenIds.add(id)) targets.add(g);
+        }
+        for (String id : greatestHitIds()) {
+            JSONObject g = gameById(id);
+            if (g != null && seenIds.add(id)) targets.add(g);
+        }
+        final JSONObject oldCache = obj("raCache");
+        new Thread(() -> {
+            try {
+                JSONObject cache = new JSONObject();
+                JSONObject summary = RaClient.userSummary(user, key);
+                int points = summary.optInt("TotalPoints",
+                    summary.optInt("totalPoints", -1));
+                if (points < 0) points = summary.optInt("Points", -1);
+                cache.put("points", points);
+                cache.put("rank", summary.optInt("Rank", 0));
+
+                JSONArray recentRaw =
+                    RaClient.recentAchievements(user, key, 60 * 24 * 7);
+                JSONArray recent = new JSONArray();
+                for (int i = 0; i < Math.min(recentRaw.length(), 8); i++) {
+                    JSONObject a = recentRaw.optJSONObject(i);
+                    if (a == null) continue;
+                    String line = a.optString("Title", "Achievement")
+                        + " — " + a.optString("GameTitle", "")
+                        + " (" + a.optInt("Points") + " pts)";
+                    recent.put(line);
+                }
+                cache.put("recent", recent);
+
+                // Console game lists (achievement sets), cached 7 days.
+                JSONObject setTitles = new JSONObject();
+                JSONObject oldTitles = oldCache.optJSONObject("setTitlesRaw");
+                long titlesTs = oldCache.optLong("setTitlesTs", 0);
+                boolean titlesFresh = oldTitles != null
+                    && System.currentTimeMillis() - titlesTs
+                        < 7L * 24 * 3600 * 1000;
+                Map<String, Map<String, Integer>> byConsole = new HashMap<>();
+                Set<String> consolesNeeded = new HashSet<>();
+                for (JSONObject g : targets) {
+                    consolesNeeded.add(g.optString("console"));
+                }
+                // Also cache lists for draw weighting across picked consoles.
+                consolesNeeded.addAll(pickedConsoles());
+                for (String console : consolesNeeded) {
+                    Integer consoleId = RaClient.CONSOLE_IDS.get(console);
+                    if (consoleId == null) continue;
+                    Map<String, Integer> titleToId = new HashMap<>();
+                    JSONArray normTitles = new JSONArray();
+                    if (titlesFresh && oldTitles.has(console)) {
+                        JSONArray old = oldTitles.optJSONArray(console);
+                        // Old cache stores "normTitle|raId" strings.
+                        for (int i = 0; old != null && i < old.length(); i++) {
+                            String entry = old.optString(i);
+                            int bar = entry.lastIndexOf('|');
+                            if (bar > 0) {
+                                try {
+                                    titleToId.put(entry.substring(0, bar),
+                                        Integer.parseInt(entry.substring(bar + 1)));
+                                    normTitles.put(entry);
+                                } catch (Exception ignored) {}
+                            }
+                        }
+                    } else {
+                        JSONArray games = RaClient.gameList(user, key, consoleId);
+                        for (int i = 0; i < games.length(); i++) {
+                            JSONObject rg = games.optJSONObject(i);
+                            if (rg == null) continue;
+                            String norm = RaClient.normalizeTitle(
+                                rg.optString("Title"));
+                            int raId = rg.optInt("ID", rg.optInt("Id", 0));
+                            if (!norm.isEmpty() && raId > 0
+                                    && !titleToId.containsKey(norm)) {
+                                titleToId.put(norm, raId);
+                                normTitles.put(norm + "|" + raId);
+                            }
+                        }
+                    }
+                    byConsole.put(console, titleToId);
+                    setTitles.put(console, normTitles);
+                }
+                // raHasSet reads plain titles; store a parallel plain list.
+                JSONObject plainTitles = new JSONObject();
+                JSONArray consoleNames = setTitles.names();
+                for (int i = 0; consoleNames != null
+                        && i < consoleNames.length(); i++) {
+                    String console = consoleNames.optString(i);
+                    JSONArray entries = setTitles.optJSONArray(console);
+                    JSONArray plain = new JSONArray();
+                    for (int j = 0; entries != null && j < entries.length(); j++) {
+                        String entry = entries.optString(j);
+                        int bar = entry.lastIndexOf('|');
+                        plain.put(bar > 0 ? entry.substring(0, bar) : entry);
+                    }
+                    plainTitles.put(console, plain);
+                }
+                cache.put("setTitlesRaw", setTitles);
+                cache.put("setTitles", plainTitles);
+                cache.put("setTitlesTs", titlesFresh ? titlesTs
+                    : System.currentTimeMillis());
+
+                // Match targets -> RA ids -> progress.
+                Map<String, String> localByRaId = new HashMap<>();
+                List<String> raIds = new ArrayList<>();
+                for (JSONObject g : targets) {
+                    Map<String, Integer> map =
+                        byConsole.get(g.optString("console"));
+                    if (map == null) continue;
+                    Integer raId = map.get(
+                        RaClient.normalizeTitle(g.optString("title")));
+                    if (raId != null) {
+                        localByRaId.put(String.valueOf(raId),
+                            g.optString("id"));
+                        raIds.add(String.valueOf(raId));
+                    }
+                }
+                JSONObject progress = new JSONObject();
+                if (!raIds.isEmpty()) {
+                    JSONObject raw = RaClient.userProgress(user, key,
+                        String.join(",", raIds));
+                    for (Map.Entry<String, String> e : localByRaId.entrySet()) {
+                        JSONObject rp = raw.optJSONObject(e.getKey());
+                        if (rp == null) continue;
+                        JSONObject entry = new JSONObject();
+                        entry.put("raId", Integer.parseInt(e.getKey()));
+                        entry.put("earned", rp.optInt("NumAchieved",
+                            rp.optInt("numAchieved", 0)));
+                        entry.put("total", rp.optInt("NumPossibleAchievements",
+                            rp.optInt("numPossibleAchievements", 0)));
+                        progress.put(e.getValue(), entry);
+                    }
+                }
+                cache.put("progress", progress);
+                cache.put("ts", System.currentTimeMillis());
+                cache.put("error", "");
+                ui.post(() -> {
+                    try { state.put("raCache", cache); }
+                    catch (Exception ignored) {}
+                    save();
+                    if (announce) toast("🏆 RetroAchievements updated: "
+                        + cache.optInt("points") + " pts");
+                    render();
+                });
+            } catch (RaClient.RaException e) {
+                ui.post(() -> {
+                    try {
+                        JSONObject cache = obj("raCache");
+                        cache.put("error", e.getMessage());
+                        state.put("raCache", cache);
+                    } catch (Exception ignored) {}
+                    save();
+                    if (announce) toast(e.getMessage());
+                    render();
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (announce) toast("RA refresh failed ("
+                        + e.getClass().getSimpleName() + ").");
+                });
+            }
+        }).start();
+    }
+
+    // ---------------- Guide ----------------
+    private String guideUrl(JSONObject game, String source) {
+        String q = game.optString("title") + " " + game.optString("console")
+            + " walkthrough guide";
+        try {
+            String enc = URLEncoder.encode(q, "UTF-8");
+            String encTitle = URLEncoder.encode(
+                game.optString("title"), "UTF-8");
+            switch (source) {
+                case "strategywiki":
+                    return "https://strategywiki.org/w/index.php?search="
+                        + encTitle;
+                case "web":
+                    return "https://www.bing.com/search?q=" + enc;
+                default:
+                    return "https://gamefaqs.gamespot.com/search?game="
+                        + encTitle;
+            }
+        } catch (Exception e) {
+            return "https://gamefaqs.gamespot.com/";
+        }
+    }
+
+    private List<JSONObject> guideCandidates() {
+        List<JSONObject> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        JSONObject focused = gameById(focusedGameId == null ? "" : focusedGameId);
+        if (focused != null && seen.add(focused.optString("id"))) out.add(focused);
+        for (String id : currentSetIds()) {
+            JSONObject g = gameById(id);
+            if (g != null && seen.add(id)) out.add(g);
+        }
+        for (String id : greatestHitIds()) {
+            JSONObject g = gameById(id);
+            if (g != null && seen.add(id)) out.add(g);
+        }
+        JSONObject last = gameById(state.optString("lastPlayedId", ""));
+        if (last != null && seen.add(last.optString("id"))) out.add(last);
+        return out;
+    }
+
+    private void renderGuide() {
+        LinearLayout root = scaffold("Guide — look it up without leaving the shelf.");
+        if (!state.optBoolean("online")) {
+            LinearLayout mid = col();
+            mid.setGravity(Gravity.CENTER);
+            mid.setPadding(dp(30), dp(30), dp(30), dp(30));
+            TextView big = tv("📖 Guides need Online features", 24, INK, true);
+            big.setGravity(Gravity.CENTER);
+            mid.addView(big);
+            TextView hint = tv("The Guide browser and RetroAchievements "
+                + "are behind the Online toggle (off by default, so the "
+                + "app makes zero network calls until you say so).\n\n"
+                + "Turn it on in Setup → Online / RetroAchievements.",
+                16, DIM, false);
+            hint.setGravity(Gravity.CENTER);
+            hint.setPadding(dp(16), dp(14), dp(16), dp(20));
+            mid.addView(hint);
+            Button go = btn("⚙ Open Setup", v -> { screen = "setup"; render(); });
+            mid.addView(go);
+            root.addView(mid, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+            setContentView(root);
+            return;
+        }
+        List<JSONObject> candidates = guideCandidates();
+        if (candidates.isEmpty()) {
+            root.addView(tv("Draw your five first — then guides for those "
+                + "games live here.", 16, DIM, false));
+            setContentView(root);
+            return;
+        }
+        JSONObject selected = gameById(guideGameId == null ? "" : guideGameId);
+        if (selected == null) selected = candidates.get(0);
+        guideGameId = selected.optString("id");
+
+        android.widget.HorizontalScrollView hsv =
+            new android.widget.HorizontalScrollView(this);
+        LinearLayout chips = row();
+        for (JSONObject g : candidates) {
+            boolean sel = g.optString("id").equals(guideGameId);
+            Button chip = btn((sel ? "● " : "○ ") + g.optString("title"),
+                v -> { guideGameId = g.optString("id"); render(); });
+            if (sel) chip.setTextColor(GOLD);
+            chips.addView(chip);
+            chips.addView(tv(" ", 13, DIM, false));
+        }
+        hsv.addView(chips);
+        root.addView(hsv);
+
+        LinearLayout sources = row();
+        String[][] srcs = {{"GameFAQs", "gamefaqs"},
+            {"StrategyWiki", "strategywiki"}, {"Web search", "web"}};
+        for (String[] src : srcs) {
+            boolean sel = src[1].equals(guideSource);
+            Button b = btn((sel ? "● " : "○ ") + src[0],
+                v -> { guideSource = src[1]; render(); });
+            if (sel) b.setTextColor(GOLD);
+            sources.addView(b);
+            sources.addView(tv(" ", 13, DIM, false));
+        }
+        root.addView(sources);
+
+        guideWeb = new WebView(this);
+        WebSettings ws = guideWeb.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setBuiltInZoomControls(true);
+        ws.setDisplayZoomControls(false);
+        guideWeb.setWebViewClient(new WebViewClient());
+        guideWeb.setFocusable(true);
+        String url = guideUrl(selected, guideSource);
+        guideWeb.loadUrl(url);
+        root.addView(guideWeb, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        root.addView(tv("Browsing only — nothing is scraped. Back steps "
+            + "through guide pages, then back to the shelf. The bottom "
+            + "screen mirrors this guide.", 12, DIM, false));
+        setContentView(root);
+        guideMirrorUrl = url;
+        if (presentation != null) {
+            try { presentation.showGuide(selected.optString("title"), url); }
+            catch (Exception ignored) {}
+        }
+    }
+
+    // ---------------- Greatest Hits screen ----------------
+    private void renderHits() {
+        LinearLayout root = scaffold("★ Greatest Hits — always playable, "
+            + "even while the five are unfinished.");
+        ScrollView sv = new ScrollView(this);
+        LinearLayout body = col();
+        body.setPadding(0, 0, 0, dp(30));
+        sv.addView(body);
+        root.addView(sv, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        List<String> hits = greatestHitIds();
+        body.addView(tv(hits.size() + " of " + greatestHitSlots()
+            + " slots used"
+            + ("earn".equals(state.optString("ghSlotsMode", "earn"))
+                ? " — finish sets to earn more (3 → 5)."
+                : " (fixed in Setup)."), 15, DIM, false));
+        if (hits.isEmpty()) {
+            body.addView(tv("No Greatest Hits yet. Star a game below, or "
+                + "long-press any box on the shelf.", 16, INK, false));
+        }
+        for (String id : hits) {
+            JSONObject g = gameById(id);
+            if (g == null) continue;
+            View card = greatestHitCard(g);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, dp(4), 0, dp(4));
+            body.addView(card, lp);
+        }
+
+        // Trophy shelf
+        List<String> trophies = trophyTitles();
+        if (!trophies.isEmpty()) {
+            body.addView(sectionTitle("🏆 Trophy shelf"));
+            body.addView(tv(String.join("   ·   ", trophies), 15, INK, false));
+        }
+
+        // Star from library (search)
+        body.addView(sectionTitle("Star a game"));
+        EditText search = new EditText(this);
+        search.setHint("Search your library to star a favorite…");
+        search.setTextColor(INK);
+        search.setHintTextColor(DIM);
+        search.setSingleLine(true);
+        body.addView(search);
+        LinearLayout results = col();
+        body.addView(results);
+        Runnable rebuild = () -> {
+            results.removeAllViews();
+            String q = search.getText().toString().toLowerCase(Locale.US).trim();
+            if (q.isEmpty()) {
+                results.addView(tv("Type to search " + library().size()
+                    + " games.", 13, DIM, false));
+                return;
+            }
+            int shown = 0;
+            for (JSONObject g : library()) {
+                if (shown >= 30) break;
+                if (!g.optString("title").toLowerCase(Locale.US).contains(q)) {
+                    continue;
+                }
+                boolean starred = greatestHitIds().contains(g.optString("id"));
+                LinearLayout line = row();
+                line.addView(tv(g.optString("title") + "  ("
+                    + g.optString("console") + ")", 15, INK, false),
+                    new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                line.addView(btn(starred ? "★ Starred" : "☆ Star",
+                    v -> toggleGreatestHit(g)));
+                results.addView(line);
+                shown++;
+            }
+            if (shown == 0) {
+                results.addView(tv("No games match.", 14, DIM, false));
+            }
+        };
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+                rebuild.run();
+            }
+            public void afterTextChanged(Editable s) {}
+        });
+        rebuild.run();
+        setContentView(root);
+    }
+
+    private List<String> trophyTitles() {
+        List<String> out = new ArrayList<>();
+        JSONObject finished = obj("finished");
+        JSONArray names = finished.names();
+        for (int i = 0; names != null && i < names.length(); i++) {
+            String id = names.optString(i);
+            String status = finished.optString(id);
+            if ("dropped".equals(status)) continue;
+            JSONObject g = gameById(id);
+            if (g != null) out.add("🏆 " + g.optString("title"));
+        }
+        Collections.sort(out);
+        return out;
+    }
+
     // ---------------- folder picking + scanning ----------------
     private void pickFolder() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -926,6 +1930,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK) {
+            if (resultCode == RESULT_OK) handlePickResult(data);
+            return;
+        }
         if (requestCode != REQ_TREE || resultCode != RESULT_OK || data == null) return;
         Uri treeUri = data.getData();
         if (treeUri == null) return;
@@ -1018,6 +2026,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             Map<String, JSONObject> byKey = new LinkedHashMap<>();
             Map<String, Integer> discOfKey = new HashMap<>();
+            Map<String, String> images = new HashMap<>();
             int[] scanned = {0};
             try {
                 for (int r = 0; r < roots.length(); r++) {
@@ -1026,10 +2035,22 @@ public class MainActivity extends Activity {
                     Uri treeUri = Uri.parse(root.optString("uri"));
                     String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
                     walk(treeUri, rootDocId, root.optString("name"), null, 0,
-                        byKey, discOfKey, scanned, progressText);
+                        byKey, discOfKey, images, scanned, progressText);
                 }
             } catch (Exception e) {
                 ui.post(() -> toast("Scan hit a problem: " + e.getMessage()));
+            }
+            // Attach box art found beside ROMs / in art folders.
+            for (JSONObject g : byKey.values()) {
+                String art = images.get(artKey(g.optString("title")));
+                if (art == null) {
+                    String path = g.optString("path");
+                    int slash = path.lastIndexOf('/');
+                    if (slash >= 0) art = images.get(artKey(path.substring(slash + 1)));
+                }
+                if (art != null) {
+                    try { g.put("art", art); } catch (Exception ignored) {}
+                }
             }
             List<JSONObject> games = new ArrayList<>(byKey.values());
             Collections.sort(games, (a, b) -> {
@@ -1072,9 +2093,15 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private String artKey(String name) {
+        return cleanTitle(name).toLowerCase(Locale.US)
+            .replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
+    }
+
     private void walk(Uri treeUri, String docId, String path, String consoleHint,
                       int depth, Map<String, JSONObject> byKey,
-                      Map<String, Integer> discOfKey, int[] scanned,
+                      Map<String, Integer> discOfKey,
+                      Map<String, String> images, int[] scanned,
                       TextView progressText) {
         if (depth > 6 || scanned[0] > 30000) return;
         Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
@@ -1094,9 +2121,26 @@ public class MainActivity extends Activity {
                     String hint = Catalog.consoleFromFolder(name);
                     walk(treeUri, childId, path + "/" + name,
                         hint != null ? hint : consoleHint, depth + 1,
-                        byKey, discOfKey, scanned, progressText);
+                        byKey, discOfKey, images, scanned, progressText);
                 } else {
                     String lower = name.toLowerCase(Locale.US);
+                    String imgExt = extOf(name);
+                    if (imgExt.equals("png") || imgExt.equals("jpg")
+                            || imgExt.equals("jpeg") || imgExt.equals("webp")) {
+                        // Box art candidate: same-name image beside the ROM
+                        // or in boxart/covers/artwork folders.
+                        Uri imgUri = DocumentsContract
+                            .buildDocumentUriUsingTree(treeUri, childId);
+                        String key = artKey(name);
+                        String lp = path.toLowerCase(Locale.US);
+                        boolean artFolder = lp.contains("boxart")
+                            || lp.contains("box art") || lp.contains("covers")
+                            || lp.contains("artwork") || lp.contains("/art");
+                        if (!images.containsKey(key) || artFolder) {
+                            images.put(key, imgUri.toString());
+                        }
+                        continue;
+                    }
                     if (Catalog.isJunkName(lower)) continue;
                     String ext = extOf(name);
                     if (!Catalog.ROM_EXTS.contains(ext)) continue;
@@ -1140,6 +2184,27 @@ public class MainActivity extends Activity {
     }
 
     // ---------------- launching ----------------
+    // v1.1 launch engine. v1.0 sent a generic ACTION_VIEW to the emulator
+    // package with no component and no extras; AetherSX2/NetherSX2 never
+    // boot a game that way ("wouldn't connect to the emulation").
+    // Frontends (Daijisho/ES-DE) launch PS2 as:
+    //   component <pkg>/xyz.aethersx2.android.EmulationActivity,
+    //   action MAIN, string extra "bootPath" = game URI,
+    //   clear-task + clear-top.
+    // Strategies (remembered per console, "Try another way" cycles):
+    //   0 direct emulator contract (component + bootPath/extras)
+    //   1 real file path (resolved from SAF document id) in extras
+    //   2 content-URI ACTION_VIEW to the package (the v1.0 way)
+    //   3 Android chooser
+    private static final String[] STRATEGY_NAMES = {
+        "Direct (emulator activity + bootPath)",
+        "Real file path",
+        "Content URI view",
+        "Android chooser"
+    };
+    private String pendingPickConsole;
+    private String pendingPickGameId;
+
     private boolean isInstalled(String pkg) {
         try {
             getPackageManager().getPackageInfo(pkg, 0);
@@ -1149,18 +2214,82 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String appLabelForPackage(String pkg) {
+        try {
+            CharSequence label = getPackageManager().getApplicationLabel(
+                getPackageManager().getApplicationInfo(pkg, 0));
+            return label == null ? pkg : label.toString();
+        } catch (Exception e) {
+            return pkg;
+        }
+    }
+
     private String emulatorPackageFor(String console) {
         String choice = obj("emuChoice").optString(console, "auto");
-        if (!"auto".equals(choice) && isInstalled(choice)) return choice;
-        for (String candidate : Catalog.emulatorCandidates(console)) {
-            if (isInstalled(candidate)) return candidate;
+        if (!"auto".equals(choice)) {
+            // Pinned: honour it exactly; if it vanished, say so via null
+            // instead of silently switching emulators on him.
+            return isInstalled(choice) ? choice : null;
         }
-        return null;
+        List<String> installed = new ArrayList<>();
+        for (String candidate : Catalog.emulatorCandidates(console)) {
+            if (isInstalled(candidate)) installed.add(candidate);
+        }
+        if (installed.isEmpty()) return null;
+        // The reference device has NetherSX2 + AetherSX2 and uses NetherSX2: if separate
+        // packages are present, prefer the one labelled "Nether". (If they
+        // share xyz.aethersx2.android only one can exist; its label tells
+        // us which, and the launch contract is identical either way.)
+        if ("PS2".equals(console)) {
+            for (String pkg : installed) {
+                if (appLabelForPackage(pkg).toLowerCase(Locale.US).contains("nether")) {
+                    return pkg;
+                }
+            }
+        }
+        return installed.get(0);
     }
 
     private String emulatorLabelFor(String console) {
+        String choice = obj("emuChoice").optString(console, "auto");
         String pkg = emulatorPackageFor(console);
-        return pkg == null ? "no emulator found yet" : Catalog.emulatorName(pkg);
+        if (pkg == null) {
+            return "auto".equals(choice)
+                ? "no emulator found yet"
+                : "pinned app missing (" + choice + ")";
+        }
+        String label = appLabelForPackage(pkg);
+        String known = Catalog.emulatorName(pkg);
+        String shown = label.equals(pkg) ? known : label;
+        return shown + ("auto".equals(choice) ? " (auto)" : " (pinned)");
+    }
+
+    private int strategyFor(String console) {
+        int s = obj("emuStrategy").optInt(console, 0);
+        return (s < 0 || s >= STRATEGY_NAMES.length) ? 0 : s;
+    }
+
+    /** Best-effort real path from a SAF document URI, or null.
+     *  primary:ROMs/ps2/game.iso -> /storage/emulated/0/ROMs/ps2/game.iso
+     *  1234-ABCD:ROMs/...       -> /storage/1234-ABCD/ROMs/... */
+    private String resolveRealPath(Uri uri) {
+        if (uri == null) return null;
+        if ("file".equals(uri.getScheme())) return uri.getPath();
+        try {
+            String docId = DocumentsContract.getDocumentId(uri);
+            if (docId == null) return null;
+            if (docId.startsWith("raw:")) return docId.substring(4);
+            int colon = docId.indexOf(':');
+            if (colon < 0) return null;
+            String volume = docId.substring(0, colon);
+            String rest = docId.substring(colon + 1);
+            if ("primary".equalsIgnoreCase(volume)) {
+                return "/storage/emulated/0/" + rest;
+            }
+            return "/storage/" + volume + "/" + rest;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void launchGame(JSONObject game) {
@@ -1171,6 +2300,8 @@ public class MainActivity extends Activity {
                     + "Add your ROM folder in Setup and the same tap launches "
                     + "the real thing in " + emulatorLabelFor(game.optString("console")) + ".")
                 .setPositiveButton("Simulate a 30-min session", (d, w) -> {
+                    try { state.put("lastPlayedId", game.optString("id")); }
+                    catch (Exception ignored) {}
                     recordSession(game.optString("id"), 30);
                     save(); render();
                     toast("Simulated session logged for " + game.optString("title"));
@@ -1182,74 +2313,232 @@ public class MainActivity extends Activity {
         String console = game.optString("console");
         String pkg = emulatorPackageFor(console);
         if (pkg == null) {
-            launchFallback(game, "No known " + console + " emulator found installed.");
+            String choice = obj("emuChoice").optString(console, "auto");
+            launchFallback(game, "auto".equals(choice)
+                ? "No known " + console + " emulator found installed.\n\n"
+                    + "Tap \"Pick emulator app\" and choose from every app "
+                    + "on the Thor — I'll remember it for " + console + "."
+                : "The app pinned for " + console + " (" + choice
+                    + ") isn't installed anymore.\n\nPick a replacement "
+                    + "and I'll remember it.", null, strategyFor(console));
             return;
         }
-        tryLaunch(game, pkg);
+        tryLaunch(game, pkg, strategyFor(console));
     }
 
-    private void tryLaunch(JSONObject game, String pkg) {
+    private void tryLaunch(JSONObject game, String pkg, int strategy) {
+        String console = game.optString("console");
         Uri uri = Uri.parse(game.optString("uri"));
-        Intent intent = new Intent(Intent.ACTION_VIEW);
-        intent.setDataAndType(uri, "*/*");
-        intent.setPackage(pkg);
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-            | Intent.FLAG_ACTIVITY_NEW_TASK);
-        // Dolphin accepts a boot-file extra when it's a plain path.
-        if ("org.dolphinemu.dolphinemu".equals(pkg) && "file".equals(uri.getScheme())) {
-            intent.putExtra("AutoStartFile", uri.getPath());
-        }
+        String realPath = resolveRealPath(uri);
+        StringBuilder diag = new StringBuilder();
+        diag.append("Game: ").append(game.optString("title"))
+            .append(" (").append(console).append(")\n");
+        diag.append("Emulator: ").append(appLabelForPackage(pkg))
+            .append(" (").append(pkg).append(")\n");
+        diag.append("Way: ").append(STRATEGY_NAMES[strategy]).append("\n");
+        diag.append("File: ").append(game.optString("path")).append("\n");
         try {
+            Intent intent = buildLaunchIntent(game, pkg, strategy, uri, realPath, diag);
+            // Explicit read grant to the target, on top of the intent flag.
+            try {
+                grantUriPermission(pkg, uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {}
+            try { obj("emuStrategy").put(console, strategy); } catch (Exception ignored) {}
+            try { state.put("lastLaunch", diag.toString()); } catch (Exception ignored) {}
             JSONObject pending = new JSONObject();
             pending.put("id", game.optString("id"));
             pending.put("ts", System.currentTimeMillis());
             state.put("pending", pending);
+            state.put("lastPlayedId", game.optString("id"));
             save();
             startActivity(intent);
         } catch (Exception e) {
             try { state.remove("pending"); } catch (Exception ignored) {}
+            try { state.put("lastLaunch", diag.toString()); } catch (Exception ignored) {}
             save();
-            launchFallback(game, "Tried " + Catalog.emulatorName(pkg)
-                + " (" + pkg + ") with:\n" + game.optString("path")
-                + "\n\nIt didn't open (" + e.getClass().getSimpleName() + ").");
+            launchFallback(game,
+                "That way didn't open (" + e.getClass().getSimpleName()
+                    + (e.getMessage() == null ? "" : ": " + e.getMessage()) + ").\n\n"
+                    + diag
+                    + "\nScreenshot this if it keeps failing — it says "
+                    + "exactly what was tried.",
+                pkg, strategy);
         }
     }
 
-    private void launchFallback(JSONObject game, String explanation) {
-        new AlertDialog.Builder(this)
-            .setTitle("Couldn't launch " + game.optString("title"))
-            .setMessage(explanation + "\n\nPick the app that should open "
-                + game.optString("console") + " games and I'll remember it, "
-                + "or hand it to Android's app chooser once.")
-            .setPositiveButton("Pick app (remember)", (d, w) ->
-                pickApp(app -> {
-                    try {
-                        obj("emuChoice").put(game.optString("console"), app.activityInfo.packageName);
-                    } catch (Exception ignored) {}
-                    save();
-                    tryLaunch(game, app.activityInfo.packageName);
-                }))
-            .setNeutralButton("Android chooser", (d, w) -> {
-                try {
-                    JSONObject pending = new JSONObject();
-                    pending.put("id", game.optString("id"));
-                    pending.put("ts", System.currentTimeMillis());
-                    state.put("pending", pending);
-                    save();
-                    Intent intent = new Intent(Intent.ACTION_VIEW);
-                    intent.setDataAndType(Uri.parse(game.optString("uri")), "*/*");
-                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startActivity(Intent.createChooser(intent,
-                        "Open with…"));
-                } catch (Exception e) {
-                    toast("No app on this device offered to open that file.");
+    private Intent buildLaunchIntent(JSONObject game, String pkg, int strategy,
+                                     Uri uri, String realPath, StringBuilder diag) {
+        String activity = Catalog.emulatorActivity(pkg);
+        Intent intent;
+        switch (strategy) {
+            case 0: { // Direct emulator contract.
+                if (activity != null) {
+                    intent = new Intent(Intent.ACTION_MAIN);
+                    intent.setComponent(new ComponentName(pkg, activity));
+                    diag.append("Activity: ").append(activity).append("\n");
+                } else {
+                    intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setPackage(pkg);
+                    diag.append("Activity: (package default)\n");
                 }
-            })
-            .setNegativeButton("Cancel", null)
-            .show();
+                intent.setDataAndType(uri, "*/*");
+                // bootPath is the AetherSX2/NetherSX2/DuckStation key;
+                // the others cover Dolphin and generic frontends.
+                intent.putExtra("bootPath", uri.toString());
+                intent.putExtra("AutoStartFile",
+                    realPath != null ? realPath : uri.toString());
+                intent.putExtra("ROM", uri.toString());
+                intent.putExtra("GamePath", uri.toString());
+                diag.append("Sent: content URI + bootPath extra\n");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                return intent;
+            }
+            case 1: { // Real file path in extras (no file:// data URI:
+                      // that throws FileUriExposedException at targetSdk 34).
+                if (realPath == null) {
+                    throw new IllegalStateException(
+                        "couldn't work out a real file path from the folder grant");
+                }
+                intent = new Intent(Intent.ACTION_MAIN);
+                if (activity != null) {
+                    intent.setComponent(new ComponentName(pkg, activity));
+                    diag.append("Activity: ").append(activity).append("\n");
+                } else {
+                    Intent launch = getPackageManager()
+                        .getLaunchIntentForPackage(pkg);
+                    if (launch == null || launch.getComponent() == null) {
+                        throw new IllegalStateException(
+                            "no launchable activity found for " + pkg);
+                    }
+                    intent.setComponent(launch.getComponent());
+                    diag.append("Activity: ")
+                        .append(launch.getComponent().getClassName()).append("\n");
+                }
+                intent.setDataAndType(uri, "*/*");
+                intent.putExtra("bootPath", realPath);
+                intent.putExtra("AutoStartFile", realPath);
+                intent.putExtra("ROM", realPath);
+                intent.putExtra("GamePath", realPath);
+                diag.append("Sent: real path ").append(realPath)
+                    .append(" in bootPath/AutoStartFile extras\n");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                return intent;
+            }
+            case 3: { // Android chooser.
+                intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(uri, "*/*");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+                diag.append("Sent: content URI to Android chooser\n");
+                return Intent.createChooser(intent, "Open with…");
+            }
+            default: { // 2: content-URI VIEW to package (v1.0 way).
+                intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(uri, "*/*");
+                intent.setPackage(pkg);
+                if ("org.dolphinemu.dolphinemu".equals(pkg) && realPath != null) {
+                    intent.putExtra("AutoStartFile", realPath);
+                }
+                diag.append("Sent: content URI, ACTION_VIEW to package\n");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+                return intent;
+            }
+        }
     }
 
-    private interface AppPickCallback { void onPick(ResolveInfo app); }
+    private void launchFallback(JSONObject game, String explanation,
+                                String pkg, int strategy) {
+        String console = game.optString("console");
+        LinearLayout body = col();
+        body.setPadding(dp(20), dp(12), dp(20), dp(12));
+        body.addView(tv(explanation, 15, INK, false));
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Couldn't launch " + game.optString("title"))
+            .setView(new ScrollView(this) {{ addView(body); }})
+            .setNegativeButton("Cancel", null)
+            .create();
+        body.addView(btn("🕹 Pick emulator app (all apps)", v -> {
+            dialog.dismiss();
+            pickApp(console, game);
+        }));
+        if (pkg != null) {
+            int next = (strategy + 1) % STRATEGY_NAMES.length;
+            body.addView(btn("↻ Try another way: " + STRATEGY_NAMES[next], v -> {
+                dialog.dismiss();
+                tryLaunch(game, pkg, next);
+            }));
+            body.addView(btn("▶ Open emulator only (load game manually)", v -> {
+                dialog.dismiss();
+                openEmulatorOnly(pkg, console);
+            }));
+        }
+        dialog.show();
+    }
+
+    private void openEmulatorOnly(String pkg, String console) {
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch == null) throw new IllegalStateException("no launcher entry");
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(launch);
+            toast("Opened " + appLabelForPackage(pkg)
+                + " — load the " + console + " game from inside it.");
+        } catch (Exception e) {
+            toast("Couldn't even open " + appLabelForPackage(pkg)
+                + " (" + e.getClass().getSimpleName() + "). "
+                + "Pick a different emulator app in Setup.");
+        }
+    }
+
+    /** Full-screen picker: every launchable app, suggested first.
+     *  game != null means launch it right after pinning. */
+    private void pickApp(String console, JSONObject game) {
+        pendingPickConsole = console;
+        pendingPickGameId = game == null ? null : game.optString("id");
+        Intent intent = new Intent(this, AppPickerActivity.class);
+        intent.putExtra("console", console);
+        intent.putExtra("currentPkg",
+            obj("emuChoice").optString(console, "auto"));
+        try {
+            startActivityForResult(intent, REQ_PICK);
+        } catch (Exception e) {
+            toast("Couldn't open the app picker ("
+                + e.getClass().getSimpleName() + ").");
+        }
+    }
+
+    private void handlePickResult(Intent data) {
+        if (data == null) return;
+        String console = data.getStringExtra("console");
+        String pkg = data.getStringExtra("package");
+        if (console == null || pkg == null) return;
+        try { obj("emuChoice").put(console, pkg); } catch (Exception ignored) {}
+        // New emulator = start again from the direct contract.
+        try { obj("emuStrategy").put(console, 0); } catch (Exception ignored) {}
+        save();
+        toast("auto".equals(pkg)
+            ? console + " emulator: automatic"
+            : console + " emulator pinned: " + appLabelForPackage(pkg));
+        String gameId = pendingPickGameId;
+        pendingPickConsole = null;
+        pendingPickGameId = null;
+        if (gameId != null) {
+            JSONObject game = gameById(gameId);
+            if (game != null) {
+                launchGame(game);
+                return;
+            }
+        }
+        render();
+    }
 
     private List<ResolveInfo> launcherApps() {
         Intent intent = new Intent(Intent.ACTION_MAIN);
@@ -1267,17 +2556,6 @@ public class MainActivity extends Activity {
         return label == null ? app.activityInfo.packageName : label.toString();
     }
 
-    private void pickApp(AppPickCallback callback) {
-        List<ResolveInfo> apps = launcherApps();
-        String[] names = new String[apps.size()];
-        for (int i = 0; i < apps.size(); i++) names[i] = appLabel(apps.get(i));
-        new AlertDialog.Builder(this)
-            .setTitle("Pick an app")
-            .setItems(names, (d, which) -> callback.onPick(apps.get(which)))
-            .setNegativeButton("Cancel", null)
-            .show();
-    }
-
     private void launchApp(ResolveInfo app) {
         try {
             Intent intent = new Intent(Intent.ACTION_MAIN);
@@ -1287,8 +2565,23 @@ public class MainActivity extends Activity {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
         } catch (Exception e) {
-            toast("Couldn't open " + appLabel(app));
+            toast("Couldn't open " + appLabel(app)
+                + " (" + e.getClass().getSimpleName() + ").");
         }
+    }
+
+    private void testLaunch(String console) {
+        for (JSONObject game : library()) {
+            if (console.equals(game.optString("console"))
+                    && !game.optBoolean("demo")) {
+                toast("Testing " + console + " with "
+                    + game.optString("title") + "…");
+                launchGame(game);
+                return;
+            }
+        }
+        toast("No " + console + " game in the library yet — "
+            + "scan a ROM folder first, then Test.");
     }
 
     // ---------------- escape hatch / drawer ----------------
@@ -1328,7 +2621,7 @@ public class MainActivity extends Activity {
         if (isInstalled("com.soracis.oxidecompanion")) {
             TextView gap = tv("  ", 14, DIM, false);
             top.addView(gap);
-            top.addView(btn("🗺 Oxide Companion", v -> {
+            top.addView(btn("🗺 Survivor's Assistant", v -> {
                 Intent i = getPackageManager()
                     .getLaunchIntentForPackage("com.soracis.oxidecompanion");
                 if (i != null) startActivity(i);
@@ -1384,7 +2677,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderSetup() {
-        LinearLayout root = scaffold("Setup — folders, draw mode, emulators, and the way home.");
+        LinearLayout root = scaffold("Setup — library, draw, emulators, appearance, online, and the way home.");
         ScrollView sv = new ScrollView(this);
         LinearLayout body = col();
         body.setPadding(0, 0, 0, dp(40));
@@ -1484,30 +2777,203 @@ public class MainActivity extends Activity {
             14, DIM, false));
         body.addView(btn("Redo taste survey", v -> { screen = "survey"; render(); }));
 
-        // Emulators
+        // Emulators — PS2 first (the PS2 pain point), then the rest.
         body.addView(sectionTitle("🕹 Emulators"));
-        body.addView(tv("Auto = first known emulator found installed. Tap a console "
-            + "to pin a specific app instead.", 14, DIM, false));
-        for (String console : consoleCounts().keySet()) {
+        body.addView(tv("Auto = first known emulator found installed "
+            + "(PS2 prefers NetherSX2). Change opens the full app list — "
+            + "every app on the Thor, suggested emulators first — and pins "
+            + "your pick for that console. Test launches that console's "
+            + "first library game so you can check the connection.",
+            14, DIM, false));
+        List<String> emuConsoles = new ArrayList<>(consoleCounts().keySet());
+        Collections.sort(emuConsoles, (a, b) -> {
+            if ("PS2".equals(a) != "PS2".equals(b)) return "PS2".equals(a) ? -1 : 1;
+            return a.compareToIgnoreCase(b);
+        });
+        for (String console : emuConsoles) {
             LinearLayout line = row();
-            TextView label = tv(console + "  →  " + emulatorLabelFor(console), 15, INK, false);
+            TextView label = tv(console + "  →  " + emulatorLabelFor(console)
+                + "\n     way: " + STRATEGY_NAMES[strategyFor(console)],
+                15, INK, false);
             line.addView(label, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            line.addView(btn("Change", v -> pickApp(app -> {
-                try { obj("emuChoice").put(console, app.activityInfo.packageName); }
-                catch (Exception ignored) {}
-                save(); render();
-            })));
+            line.addView(btn("Change", v -> pickApp(console, null)));
+            line.addView(tv(" ", 14, DIM, false));
+            line.addView(btn("Test", v -> testLaunch(console)));
             line.addView(tv(" ", 14, DIM, false));
             line.addView(btn("Auto", v -> {
                 try { obj("emuChoice").put(console, "auto"); }
                 catch (Exception ignored) {}
+                try { obj("emuStrategy").put(console, 0); }
+                catch (Exception ignored) {}
                 save(); render();
+                toast(console + " emulator: automatic ("
+                    + emulatorLabelFor(console) + ")");
             }));
             body.addView(line);
         }
-        if (consoleCounts().isEmpty()) {
-            body.addView(tv("(Emulator mapping appears after a scan.)", 14, DIM, false));
+        if (emuConsoles.isEmpty()) {
+            body.addView(tv("(Emulator mapping appears after a scan. "
+                + "PS2 will default to NetherSX2 when found.)", 14, DIM, false));
+        }
+        String lastLaunch = state.optString("lastLaunch", "");
+        if (!lastLaunch.isEmpty()) {
+            body.addView(tv("Last launch attempt:\n" + lastLaunch, 13, DIM, false));
+        }
+
+
+        // Appearance / themes (live preview: applies immediately)
+        body.addView(sectionTitle("🎨 Appearance"));
+        body.addView(tv("Bookshelf themes recolor the room — shelf wood, "
+            + "background, accent/focus glow. Default: Midnight Shelf "
+            + "(dark wood + gold). Applies to both screens instantly.",
+            14, DIM, false));
+        android.widget.HorizontalScrollView themeScroll =
+            new android.widget.HorizontalScrollView(this);
+        LinearLayout themeRow = row();
+        for (Theme t : Theme.ALL) {
+            boolean sel = t.id.equals(state.optString("theme", "midnight"));
+            Button tb = btn((sel ? "● " : "○ ") + t.name, v -> {
+                try { state.put("theme", t.id); } catch (Exception ignored) {}
+                save(); render();
+            });
+            if (sel) tb.setTextColor(GOLD);
+            themeRow.addView(tb);
+            themeRow.addView(tv(" ", 13, DIM, false));
+        }
+        themeScroll.addView(themeRow);
+        body.addView(themeScroll);
+        body.addView(tv("Accent / focus glow:", 14, INK, true));
+        body.addView(swatchRow(Theme.ACCENT_SWATCHES, "accentOverride"));
+        body.addView(tv("Background:", 14, INK, true));
+        body.addView(swatchRow(Theme.BG_SWATCHES, "bgOverride"));
+        body.addView(btn("Reset custom colors", v -> {
+            try {
+                state.put("accentOverride", 0);
+                state.put("bgOverride", 0);
+            } catch (Exception ignored) {}
+            save(); render();
+        }));
+
+        // Online / RetroAchievements (opt-in, off by default)
+        body.addView(sectionTitle("🌐 Online / RetroAchievements"));
+        CheckBox onlineBox = new CheckBox(this);
+        onlineBox.setText("Online features (RetroAchievements + Guide browser)");
+        onlineBox.setTextColor(INK);
+        onlineBox.setTextSize(16);
+        onlineBox.setChecked(state.optBoolean("online"));
+        onlineBox.setOnCheckedChangeListener((button, checked) -> {
+            try { state.put("online", checked); } catch (Exception ignored) {}
+            save(); render();
+            toast(checked ? "Online features ON — RA refresh + Guide enabled."
+                : "Online features OFF — zero network calls.");
+        });
+        body.addView(onlineBox);
+        body.addView(tv("Off by default. When on, the app talks only to "
+            + "retroachievements.org (your points/unlocks/progress) and "
+            + "loads guide pages you open. Your RA web API key stays on "
+            + "this device and is never logged or shared.",
+            13, DIM, false));
+        EditText raUserInput = new EditText(this);
+        raUserInput.setHint("RetroAchievements username");
+        raUserInput.setText(state.optString("raUser", ""));
+        raUserInput.setTextColor(INK);
+        raUserInput.setHintTextColor(DIM);
+        raUserInput.setSingleLine(true);
+        body.addView(raUserInput);
+        EditText raKeyInput = new EditText(this);
+        raKeyInput.setHint("Web API key (retroachievements.org → your profile → Keys)");
+        raKeyInput.setText(state.optString("raKey", ""));
+        raKeyInput.setInputType(InputType.TYPE_CLASS_TEXT
+            | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        raKeyInput.setTextColor(INK);
+        raKeyInput.setHintTextColor(DIM);
+        raKeyInput.setSingleLine(true);
+        body.addView(raKeyInput);
+        LinearLayout raButtons = row();
+        raButtons.addView(btn("Save RA login", v -> {
+            try {
+                state.put("raUser", raUserInput.getText().toString().trim());
+                state.put("raKey", raKeyInput.getText().toString().trim());
+            } catch (Exception ignored) {}
+            save();
+            toast("RA login saved on-device.");
+            if (state.optBoolean("online")) refreshRa(true);
+            else render();
+        }));
+        raButtons.addView(tv("  ", 14, DIM, false));
+        raButtons.addView(btn("🏆 Refresh RA now", v -> {
+            try {
+                state.put("raUser", raUserInput.getText().toString().trim());
+                state.put("raKey", raKeyInput.getText().toString().trim());
+            } catch (Exception ignored) {}
+            save();
+            refreshRa(true);
+        }));
+        body.addView(raButtons);
+        CheckBox raWeightBox = new CheckBox(this);
+        raWeightBox.setText("Weight draws toward achievement sets / near-mastery");
+        raWeightBox.setTextColor(INK);
+        raWeightBox.setTextSize(15);
+        raWeightBox.setChecked(state.optBoolean("raWeight"));
+        raWeightBox.setOnCheckedChangeListener((button, checked) -> {
+            try { state.put("raWeight", checked); } catch (Exception ignored) {}
+            save();
+        });
+        body.addView(raWeightBox);
+        JSONObject raCache = obj("raCache");
+        if (raCache.optInt("points", -1) >= 0) {
+            body.addView(tv("🏆 " + raCache.optInt("points") + " pts"
+                + (raCache.optInt("rank") > 0
+                    ? " · rank " + raCache.optInt("rank") : "")
+                + " · updated " + new SimpleDateFormat("MMM d, h:mm a",
+                    Locale.US).format(new Date(raCache.optLong("ts"))),
+                14, GOLD, true));
+        }
+        if (!raCache.optString("error", "").isEmpty()) {
+            body.addView(tv("⚠ " + raCache.optString("error"),
+                13, Color.rgb(255, 150, 120), false));
+        }
+
+        // Greatest Hits + draw extras
+        body.addView(sectionTitle("★ Greatest Hits"));
+        body.addView(tv(greatestHitIds().size() + " of "
+            + greatestHitSlots() + " slots used. Always playable; the "
+            + "current five remain the path to the next draw. "
+            + "Veto bank: " + state.optInt("vetoBank")
+            + " (earn one per finished set).", 14, DIM, false));
+        LinearLayout ghModes = row();
+        String[][] ghModeRows = {{"Earn 3→5", "earn"},
+            {"Fixed 3", "fixed3"}, {"Fixed 5", "fixed5"}};
+        for (String[] m : ghModeRows) {
+            boolean sel = m[1].equals(state.optString("ghSlotsMode", "earn"));
+            Button b = btn((sel ? "● " : "○ ") + m[0], v -> {
+                try { state.put("ghSlotsMode", m[1]); }
+                catch (Exception ignored) {}
+                save(); render();
+            });
+            if (sel) b.setTextColor(GOLD);
+            ghModes.addView(b);
+            ghModes.addView(tv(" ", 13, DIM, false));
+        }
+        body.addView(ghModes);
+        body.addView(btn("★ Open Greatest Hits shelf",
+            v -> { screen = "hits"; render(); }));
+        CheckBox shortBox = new CheckBox(this);
+        shortBox.setText("Short-session mode (favour ≤10h games by your HLTB notes)");
+        shortBox.setTextColor(INK);
+        shortBox.setTextSize(15);
+        shortBox.setChecked(state.optBoolean("shortSession"));
+        shortBox.setOnCheckedChangeListener((button, checked) -> {
+            try { state.put("shortSession", checked); }
+            catch (Exception ignored) {}
+            save();
+        });
+        body.addView(shortBox);
+        int streak = playStreak();
+        if (streak > 0) {
+            body.addView(tv("🔥 Play streak: " + streak + " day(s)",
+                14, GOLD, true));
         }
 
         // Current set
@@ -1574,12 +3040,53 @@ public class MainActivity extends Activity {
         }));
 
         body.addView(sectionTitle("ℹ About"));
-        body.addView(tv("Five at a Time v1.0 · com.soracis.fiveatatime\n"
-            + "Offline, no accounts, no internet permission. Session time is "
-            + "approximate (launch → return to shelf). Done = beaten, ~5 hours, "
-            + "or bounced 3 separate nights.", 14, DIM, false));
+        body.addView(tv("Five at a Time v1.2 · com.soracis.fiveatatime\n"
+            + "Bookshelf launcher: spines on a shelf, focused box pulls out "
+            + "to its cover. Online features (RetroAchievements + Guide) are "
+            + "opt-in and off by default; offline the app makes zero network "
+            + "calls. Session time is approximate (launch → return to shelf). "
+            + "Done = beaten, ~5 hours, or bounced 3 separate nights.",
+            14, DIM, false));
 
         setContentView(root);
+    }
+
+    private View swatchRow(Object[][] swatches, String stateKey) {
+        android.widget.HorizontalScrollView hsv =
+            new android.widget.HorizontalScrollView(this);
+        LinearLayout rowLayout = row();
+        int current = state.optInt(stateKey, 0);
+        for (Object[] sw : swatches) {
+            String name = (String) sw[0];
+            int color = (Integer) sw[1];
+            Button b = new Button(this);
+            b.setText((color == current ? "● " : "") + name);
+            b.setTextSize(12);
+            // Readable text on the swatch itself.
+            double lum = (0.299 * Color.red(color) + 0.587 * Color.green(color)
+                + 0.114 * Color.blue(color)) / 255.0;
+            b.setTextColor(lum > 0.55 ? Color.rgb(25, 20, 14)
+                : Color.rgb(248, 244, 235));
+            b.setAllCaps(false);
+            GradientDrawable bgd = new GradientDrawable();
+            bgd.setColor(color);
+            bgd.setCornerRadius(dp(10));
+            bgd.setStroke(dp(color == current ? 3 : 1),
+                color == current ? GOLD : theme.cardTrim);
+            b.setBackground(bgd);
+            b.setFocusable(true);
+            b.setPadding(dp(12), dp(8), dp(12), dp(8));
+            b.setOnClickListener(v -> {
+                try { state.put(stateKey, color); } catch (Exception ignored) {}
+                save(); render(); // live preview
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
+            lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+            rowLayout.addView(b, lp);
+        }
+        hsv.addView(rowLayout);
+        return hsv;
     }
 
     private Button modeButton(String label, String value, String current) {
@@ -1661,6 +3168,7 @@ public class MainActivity extends Activity {
             if (target == null) return;
             if (presentation == null) {
                 presentation = new StatsPresentation(this, target);
+                presentation.setListener(() -> ui.post(this::tonightsPick));
                 presentation.show();
             }
         } catch (Exception ignored) {
@@ -1672,28 +3180,85 @@ public class MainActivity extends Activity {
     private void updatePresentation() {
         if (presentation == null) return;
         try {
+            if ("guide".equals(screen) && state.optBoolean("online")) {
+                // Mirror the guide on the bottom screen (also covers the
+                // presentation being created after the guide opened).
+                JSONObject sel = gameById(guideGameId == null ? "" : guideGameId);
+                if (sel != null) {
+                    String url = guideUrl(sel, guideSource);
+                    if (!url.equals(guideMirrorUrl)) {
+                        guideMirrorUrl = url;
+                        presentation.showGuide(sel.optString("title"), url);
+                    }
+                }
+                return;
+            }
+            presentation.showStats();
+            JSONObject snap = new JSONObject();
+            snap.put("theme", state.optString("theme", "midnight"));
+            snap.put("accentOverride", state.optInt("accentOverride", 0));
+            snap.put("bgOverride", state.optInt("bgOverride", 0));
             List<String> ids = currentSetIds();
-            StringBuilder sb = new StringBuilder();
+            JSONArray five = new JSONArray();
+            for (String id : ids) {
+                JSONObject g = gameById(id);
+                if (g == null) continue;
+                JSONObject p = progressFor(id);
+                JSONObject row = new JSONObject();
+                row.put("title", g.optString("title"));
+                row.put("console", g.optString("console"));
+                row.put("done", isDone(id));
+                row.put("tonight",
+                    id.equals(state.optString("tonightPickId", "")));
+                row.put("progress01", progress01(g));
+                row.put("progressText", p.optInt("sessions") == 0
+                    ? "Not started yet"
+                    : p.optInt("sessions") + " session(s) · ~"
+                        + fmtMinutes(p.optInt("minutes")) + " played");
+                JSONObject ra = raProgressFor(id);
+                if (ra != null) {
+                    row.put("raEarned", ra.optInt("earned"));
+                    row.put("raTotal", ra.optInt("total"));
+                }
+                five.put(row);
+            }
+            snap.put("five", five);
             if (ids.isEmpty()) {
-                sb.append(library().isEmpty()
+                snap.put("hint", library().isEmpty()
                     ? "Add a ROM folder to draw your first five."
                     : library().size() + " games ready.\nDraw your five up top.");
-            } else {
-                int done = 0;
-                for (String id : ids) if (isDone(id)) done++;
-                sb.append(done).append(" of ").append(ids.size()).append(" done\n\n");
-                for (String id : ids) {
-                    JSONObject g = gameById(id);
-                    if (g == null) continue;
-                    sb.append(isDone(id) ? "✓ " : "• ")
-                        .append(g.optString("title"))
-                        .append("  (").append(g.optString("console")).append(")\n");
+            }
+            JSONObject tonight = gameById(state.optString("tonightPickId", ""));
+            snap.put("tonightTitle",
+                tonight == null ? "" : tonight.optString("title"));
+            JSONObject pending = state.optJSONObject("pending");
+            if (pending != null) {
+                JSONObject pg = gameById(pending.optString("id"));
+                JSONObject session = new JSONObject();
+                session.put("title", pg == null ? "Game" : pg.optString("title"));
+                session.put("ts", pending.optLong("ts"));
+                snap.put("session", session);
+            }
+            snap.put("ghCount", greatestHitIds().size());
+            snap.put("ghSlots", greatestHitSlots());
+            snap.put("streak", playStreak());
+            snap.put("setsCompleted", state.optInt("setsCompleted"));
+            snap.put("libraryCount", library().size());
+            snap.put("finishedCount", obj("finished").length());
+            JSONArray trophies = new JSONArray();
+            for (String t : trophyTitles()) trophies.put(t);
+            snap.put("trophies", trophies);
+            JSONObject raCache = obj("raCache");
+            if (raCache.optInt("points", -1) >= 0
+                    || raCache.optJSONArray("recent") != null) {
+                JSONObject ra = new JSONObject();
+                ra.put("points", raCache.optInt("points", -1));
+                if (raCache.optJSONArray("recent") != null) {
+                    ra.put("recent", raCache.optJSONArray("recent"));
                 }
+                snap.put("ra", ra);
             }
-            if (state.optInt("setsCompleted") > 0) {
-                sb.append("\nSets completed: ").append(state.optInt("setsCompleted"));
-            }
-            presentation.update(sb.toString());
+            presentation.update(snap);
         } catch (Exception ignored) {}
     }
 

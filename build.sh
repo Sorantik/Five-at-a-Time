@@ -2,7 +2,7 @@
 # Build Five at a Time APK without Gradle.
 # Signs with ../.five-at-a-time.keystore (created on first run; KEEP it —
 # every update must use the same key or Android refuses to install over the
-# old version and saved data is lost). Output: ../FiveAtATime-v1.0.apk
+# old version and saved data is lost). Output: ../FiveAtATime-v1.2.apk
 # (plain filename, keep .apk so Android recognises the download).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,7 +15,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 BT="$ANDROID_HOME/build-tools/34.0.0"
 ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
 KEYSTORE="../.five-at-a-time.keystore"
-OUT="../FiveAtATime-v1.0.apk"
+OUT="../FiveAtATime-v1.2.apk"
 BUILD=build
 
 if [ ! -f res/mipmap-xxxhdpi/ic_launcher.png ]; then
