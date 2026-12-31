@@ -29,7 +29,7 @@ import java.util.Set;
 /**
  * Full-screen per-console emulator picker (v1.1).
  *
- * v1.0 used a cramped name-only AlertDialog; the user reported there were
+ * v1.0 used a cramped name-only AlertDialog; Steven reported there were
  * "not enough options to be able to select a certain app" on PS2 and other
  * consoles. This picker lists EVERY launchable app on the device (MAIN +
  * LAUNCHER query, with matching <queries> in the manifest so Android 11+
@@ -90,12 +90,12 @@ public class AppPickerActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
-        root.setPadding(dp(16), dp(14), dp(16), dp(14));
+        root.setPadding(dp(12), dp(10), dp(12), dp(10));
 
         TextView title = new TextView(this);
         title.setText("Pick the " + console + " emulator");
         title.setTextColor(INK);
-        title.setTextSize(24);
+        title.setTextSize(20);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
@@ -123,11 +123,13 @@ public class AppPickerActivity extends Activity {
 
         Button auto = new Button(this);
         auto.setText("Use automatic (first known " + console + " emulator found)");
-        auto.setTextSize(16);
+        auto.setTextSize(14);
+        auto.setMinWidth(0);
+        auto.setMinimumWidth(0);
         auto.setFocusable(true);
         auto.setOnClickListener(v -> finishWith("auto"));
         LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
         autoLp.setMargins(0, dp(8), 0, dp(8));
         root.addView(auto, autoLp);
 
@@ -209,7 +211,7 @@ public class AppPickerActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackgroundColor(PANEL);
-        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+        row.setPadding(dp(9), dp(5), dp(9), dp(5));
         row.setFocusable(true);
         row.setClickable(true);
         row.setOnFocusChangeListener((v, focused) -> {
@@ -225,27 +227,31 @@ public class AppPickerActivity extends Activity {
             Drawable d = app.loadIcon(getPackageManager());
             icon.setImageDrawable(d);
         } catch (Exception ignored) {}
-        row.addView(icon, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        row.addView(icon, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
-        texts.setPadding(dp(12), 0, 0, 0);
+        texts.setPadding(dp(9), 0, 0, 0);
         TextView nameView = new TextView(this);
         nameView.setText((isSuggested ? "★ " : "") + name
             + (pinned ? "   ✓ pinned" : ""));
         nameView.setTextColor(pinned ? GREEN : INK);
-        nameView.setTextSize(18);
+        nameView.setTextSize(15);
+        nameView.setSingleLine(true);
+        nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         texts.addView(nameView);
         TextView pkgView = new TextView(this);
         pkgView.setText(pkg);
         pkgView.setTextColor(DIM);
-        pkgView.setTextSize(12);
+        pkgView.setTextSize(11);
+        pkgView.setSingleLine(true);
+        pkgView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         texts.addView(pkgView);
         row.addView(texts, new LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
         lp.setMargins(0, dp(3), 0, dp(3));
         row.setLayoutParams(lp);
         return row;

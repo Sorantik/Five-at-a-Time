@@ -363,6 +363,21 @@ public class MainActivity extends Activity {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    // Responsive sizing (v1.3): Thor landscape is primary (~960dp+ wide),
+    // phone portrait is ~360-430dp. Layouts branch on these instead of
+    // assuming landscape and crushing portrait into columns.
+    private int widthDp() {
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        return (int) (m.widthPixels / m.density);
+    }
+    private int heightDp() {
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        return (int) (m.heightPixels / m.density);
+    }
+    private boolean narrow() { return widthDp() < 600; }
+    private boolean portrait() { return heightDp() > widthDp(); }
+    private boolean shortScreen() { return heightDp() < 520; }
+
     private TextView tv(String text, int sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(text);
@@ -375,21 +390,27 @@ public class MainActivity extends Activity {
     private Button btn(String text, View.OnClickListener click) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextSize(16);
+        b.setTextSize(narrow() ? 13 : 14);
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(dp(42));
+        b.setMinimumHeight(dp(42));
         b.setTextColor(INK);
         b.setAllCaps(false);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(PANEL);
-        bg.setCornerRadius(dp(12));
+        bg.setCornerRadius(dp(10));
         bg.setStroke(dp(1), theme.cardTrim);
         b.setBackground(bg);
-        b.setPadding(dp(16), dp(10), dp(16), dp(10));
+        b.setPadding(dp(10), dp(6), dp(10), dp(6));
         b.setFocusable(true);
         if (click != null) b.setOnClickListener(click);
         b.setOnFocusChangeListener((v, focused) -> {
             GradientDrawable g = new GradientDrawable();
             g.setColor(focused ? Theme.lighten(PANEL, 0.18f) : PANEL);
-            g.setCornerRadius(dp(12));
+            g.setCornerRadius(dp(10));
             g.setStroke(dp(focused ? 3 : 1), focused ? GOLD : theme.cardTrim);
             v.setBackground(g);
         });
@@ -453,41 +474,70 @@ public class MainActivity extends Activity {
             GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{Theme.lighten(BG, 0.12f), BG});
         root.setBackground(bg);
-        root.setPadding(dp(20), dp(14), dp(20), dp(14));
+        int pad = narrow() ? 12 : 16;
+        root.setPadding(dp(pad), dp(10), dp(pad), dp(10));
 
-        LinearLayout header = row();
-        TextView title = tv("FIVE AT A TIME", 26, GOLD, true);
+        LinearLayout titleRow = row();
+        TextView title = tv("FIVE AT A TIME", narrow() ? 19 : 23, GOLD, true);
         title.setLetterSpacing(0.08f);
+        title.setSingleLine(true);
         // Hidden escape hatch: long-press the title.
         title.setOnLongClickListener(v -> { escapeHatch(); return true; });
-        header.addView(title);
-        TextView ver = tv("  v1.2", 13, DIM, false);
-        header.addView(ver);
+        titleRow.addView(title);
+        titleRow.addView(tv("  v1.3", 12, DIM, false));
         View spacer = new View(this);
-        header.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
+        titleRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
         JSONObject raCache = obj("raCache");
         if (raCache.optInt("points", -1) >= 0) {
-            Button raChip = btn("🏆 " + raCache.optInt("points") + " pts",
-                v -> { screen = "setup"; render(); });
-            header.addView(raChip);
-            header.addView(tv(" ", 13, DIM, false));
+            titleRow.addView(btn("\uD83C\uDFC6 " + raCache.optInt("points") + " pts",
+                v -> { screen = "setup"; render(); }));
         }
+        root.addView(titleRow);
+
+        LinearLayout nav = row();
         if (!"home".equals(screen)) {
-            header.addView(btn("⌂ Shelf", v -> { screen = "home"; render(); }));
-            header.addView(tv(" ", 13, DIM, false));
+            nav.addView(btn("\u2302 Shelf", v -> { screen = "home"; render(); }));
+            nav.addView(tv(" ", 12, DIM, false));
         }
-        header.addView(btn("★ Hits", v -> { screen = "hits"; render(); }));
-        header.addView(tv(" ", 13, DIM, false));
-        header.addView(btn("📖 Guide", v -> { screen = "guide"; render(); }));
-        header.addView(tv(" ", 13, DIM, false));
-        header.addView(btn("🎨 Theme", v -> { screen = "setup"; render(); }));
-        header.addView(tv(" ", 13, DIM, false));
-        header.addView(btn("⚙ Setup", v -> { screen = "setup"; render(); }));
-        root.addView(header);
+        nav.addView(btn("\u2605 Hits", v -> { screen = "hits"; render(); }));
+        nav.addView(tv(" ", 12, DIM, false));
+        nav.addView(btn("\uD83D\uDCD6 Guide", v -> { screen = "guide"; render(); }));
+        nav.addView(tv(" ", 12, DIM, false));
+        nav.addView(btn("\uD83C\uDFA8 Theme", v -> { screen = "setup"; render(); }));
+        nav.addView(tv(" ", 12, DIM, false));
+        nav.addView(btn("\u2699 Setup", v -> { screen = "setup"; render(); }));
+        if (narrow()) {
+            // Nav gets its own full-width row under the title; buttons
+            // share the width instead of squeezing the title row.
+            for (int i = 0; i < nav.getChildCount(); i++) {
+                View c = nav.getChildAt(i);
+                if (c instanceof Button) {
+                    c.setLayoutParams(new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                }
+            }
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+            nlp.setMargins(0, dp(6), 0, 0);
+            root.addView(nav, nlp);
+        } else {
+            // Landscape: nav rides on the title row.
+            root.removeView(titleRow);
+            LinearLayout header = row();
+            header.addView(titleRow, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            header.addView(nav);
+            root.addView(header);
+        }
 
         if (subtitle != null && !subtitle.isEmpty()) {
-            TextView sub = tv(subtitle, 15, DIM, false);
-            sub.setPadding(0, dp(4), 0, dp(8));
+            TextView sub = tv(subtitle, narrow() ? 13 : 14, DIM, false);
+            sub.setPadding(0, dp(4), 0, dp(6));
+            if (shortScreen()) {
+                sub.setSingleLine(true);
+                sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            }
             root.addView(sub);
         }
         return root;
@@ -522,8 +572,8 @@ public class MainActivity extends Activity {
         if (ids.isEmpty()) {
             LinearLayout mid = col();
             mid.setGravity(Gravity.CENTER);
-            mid.setPadding(dp(30), dp(30), dp(30), dp(30));
-            TextView big = tv("No current five.", 30, INK, true);
+            mid.setPadding(dp(16), dp(16), dp(16), dp(16));
+            TextView big = tv("No current five.", narrow() ? 24 : 28, INK, true);
             big.setGravity(Gravity.CENTER);
             mid.addView(big);
             TextView hint = tv(modeSummary(), 16, DIM, false);
@@ -531,7 +581,7 @@ public class MainActivity extends Activity {
             hint.setPadding(0, dp(8), 0, dp(20));
             mid.addView(hint);
             Button draw = btn("🎲  Draw my five", v -> drawSet());
-            draw.setTextSize(22);
+            draw.setTextSize(narrow() ? 17 : 19);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -565,46 +615,80 @@ public class MainActivity extends Activity {
             }
         }
         // The bookshelf: five game-box spines; focused box pulls out.
-        boolean landscape = getResources().getDisplayMetrics().widthPixels
-            >= getResources().getDisplayMetrics().heightPixels;
-        LinearLayout shelf = new LinearLayout(this);
-        shelf.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        shelf.setGravity(Gravity.CENTER);
-        for (String id : ids) {
-            JSONObject game = gameById(id);
-            if (game == null) continue;
-            View card = gameCard(game);
-            LinearLayout.LayoutParams lp = landscape
-                ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1)
-                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(dp(6), dp(6), dp(6), dp(6));
-            shelf.addView(card, lp);
-        }
-        if (landscape) {
+        if (portrait()) {
+            // Portrait: five spines in a row scaled to width on the
+            // plank, pulled-out cover below at a sensible size.
+            android.widget.FrameLayout coverSlot =
+                new android.widget.FrameLayout(this);
+            Runnable[] showCover = new Runnable[1];
+            LinearLayout spineRow = row();
+            spineRow.setGravity(Gravity.CENTER);
+            for (String id : ids) {
+                JSONObject game = gameById(id);
+                if (game == null) continue;
+                View spine = spineView(game, () -> {
+                    focusedGameId = id;
+                    showCover[0].run();
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, dp(150), 1);
+                lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                spineRow.addView(spine, lp);
+                if (id.equals(focusedGameId)) focusedCardView = spine;
+            }
+            root.addView(spineRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.addView(plankView());
+            showCover[0] = () -> {
+                JSONObject fg = gameById(focusedGameId);
+                coverSlot.removeAllViews();
+                if (fg == null) return;
+                View cover = gameCard(fg, true);
+                cover.setFocusable(false);
+                cover.setCameraDistance(dp(1400));
+                coverSlot.addView(cover, new android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+                cover.setRotationY(-70f);
+                cover.setScaleX(0.92f); cover.setScaleY(0.92f);
+                cover.animate().rotationY(0f).scaleX(1f).scaleY(1f)
+                    .setDuration(240)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+            };
+            showCover[0].run();
+            LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(
+                Math.min(widthDp() - 24, 340),
+                ViewGroup.LayoutParams.MATCH_PARENT);
+            coverLp.gravity = Gravity.CENTER_HORIZONTAL;
+            coverLp.setMargins(0, dp(4), 0, dp(6));
+            // Wrap so the cover keeps a sane width but fills height.
+            LinearLayout coverWrap = col();
+            coverWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+            coverWrap.addView(coverSlot, coverLp);
+            root.addView(coverWrap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        } else {
+            LinearLayout shelf = new LinearLayout(this);
+            shelf.setOrientation(LinearLayout.HORIZONTAL);
+            shelf.setGravity(Gravity.CENTER);
+            for (String id : ids) {
+                JSONObject game = gameById(id);
+                if (game == null) continue;
+                View card = gameCard(game);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1);
+                lp.setMargins(dp(5), dp(4), dp(5), dp(4));
+                shelf.addView(card, lp);
+            }
             root.addView(shelf, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-            // Wooden shelf plank
-            View plank = new View(this);
-            GradientDrawable wood = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{theme.shelf, theme.shelfDark});
-            wood.setCornerRadius(dp(6));
-            plank.setBackground(wood);
-            LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(16));
-            pp.setMargins(dp(2), dp(2), dp(2), dp(10));
-            root.addView(plank, pp);
-        } else {
-            ScrollView sv = new ScrollView(this);
-            sv.addView(shelf);
-            root.addView(sv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+            root.addView(plankView());
         }
 
         // Greatest Hits row beneath the shelf (wide cover cards).
         List<String> hitIds = greatestHitIds();
-        if (!hitIds.isEmpty()) {
+        if (!hitIds.isEmpty() && !shortScreen()) {
             LinearLayout ghHead = row();
             ghHead.addView(tv("★ Greatest Hits", 17, INK, true));
             View ghSpacer = new View(this);
@@ -620,7 +704,7 @@ public class MainActivity extends Activity {
                 if (hg == null) continue;
                 View mini = greatestHitCard(hg);
                 LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                    dp(300), ViewGroup.LayoutParams.WRAP_CONTENT);
+                    dp(narrow() ? 250 : 280), ViewGroup.LayoutParams.WRAP_CONTENT);
                 mlp.setMargins(dp(4), dp(4), dp(4), dp(4));
                 ghRow.addView(mini, mlp);
             }
@@ -628,7 +712,7 @@ public class MainActivity extends Activity {
             root.addView(hsv);
         }
 
-        LinearLayout footer = row();
+        LinearLayout footer = narrow() ? col() : row();
         footer.setGravity(Gravity.CENTER);
         JSONObject lastPlayed = gameById(state.optString("lastPlayedId", ""));
         if (lastPlayed != null) {
@@ -642,11 +726,11 @@ public class MainActivity extends Activity {
         footer.addView(tv("  ", 14, DIM, false));
         if (allDone()) {
             Button more = btn("🎲  Draw five more", v -> drawSet());
-            more.setTextSize(20);
+            more.setTextSize(16);
             footer.addView(more);
         } else if (ids.size() < 5) {
             Button topUp = btn("🎲  Top up to five", v -> topUpSet());
-            topUp.setTextSize(18);
+            topUp.setTextSize(15);
             footer.addView(topUp);
         } else {
             int bank = state.optInt("vetoBank");
@@ -655,46 +739,135 @@ public class MainActivity extends Activity {
                 : bank > 0 ? "Veto bank: " + bank + " extra swap(s) — long-press a box"
                 : "Veto used for this set";
             footer.addView(tv(veto + "   ·   Long-press a card: beaten / dropped / done",
-                14, DIM, false));
+                12, DIM, false));
         }
         root.addView(footer);
         setContentView(root);
         if (focusedCardView != null) focusedCardView.requestFocus();
     }
 
+    private View plankView() {
+        View plank = new View(this);
+        GradientDrawable wood = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{theme.shelf, theme.shelfDark});
+        wood.setCornerRadius(dp(5));
+        plank.setBackground(wood);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
+        pp.setMargins(dp(2), dp(1), dp(2), dp(8));
+        plank.setLayoutParams(pp);
+        return plank;
+    }
+
+    /** Portrait spine: tap/focus pulls the cover out below the shelf. */
+    private View spineView(JSONObject game, Runnable onPick) {
+        String id = game.optString("id");
+        String title = game.optString("title", "Unknown");
+        String console = game.optString("console", "Other");
+        int accent = Catalog.consoleColor(console);
+        boolean tonight = id.equals(state.optString("tonightPickId", ""));
+        boolean starred = greatestHitIds().contains(id);
+        LinearLayout spine = col();
+        spine.setGravity(Gravity.CENTER_HORIZONTAL);
+        spine.setFocusable(true);
+        spine.setClickable(true);
+        GradientDrawable bgd = new GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            new int[]{darken(accent), accent, darken(accent)});
+        bgd.setCornerRadius(dp(7));
+        bgd.setStroke(dp(1), theme.cardTrim);
+        spine.setBackground(bgd);
+        spine.setPadding(dp(3), dp(7), dp(3), dp(7));
+        TextView cons = tv(console.toUpperCase(Locale.US), 9,
+            Color.rgb(255, 255, 255), true);
+        cons.setGravity(Gravity.CENTER);
+        cons.setSingleLine(true);
+        cons.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        spine.addView(cons, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT));
+        android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
+        TextView t = tv(title, 14, Color.rgb(255, 255, 255), true);
+        t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setRotation(-90);
+        wrap.addView(t, new android.widget.FrameLayout.LayoutParams(
+            dp(104), dp(36), Gravity.CENTER));
+        spine.addView(wrap, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        String marks = (starred ? "\u2605" : "") + (isDone(id) ? "\u2713" : "")
+            + (tonight ? "\uD83C\uDF19" : "");
+        if (!marks.isEmpty()) spine.addView(tv(marks, 12, GOLD, true));
+        spine.setOnClickListener(v -> {
+            if (id.equals(focusedGameId)) launchGame(game);
+            else { v.requestFocus(); onPick.run(); }
+        });
+        spine.setOnLongClickListener(v -> { cardMenu(game); return true; });
+        spine.setOnFocusChangeListener((v, focused) -> {
+            GradientDrawable g = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{darken(accent), accent, darken(accent)});
+            g.setCornerRadius(dp(7));
+            g.setStroke(dp(focused ? 3 : 1), focused ? GOLD : theme.cardTrim);
+            v.setBackground(g);
+            v.animate().translationY(focused ? -dp(8) : 0)
+                .setDuration(160).start();
+            if (focused && !id.equals(focusedGameId)) onPick.run();
+        });
+        return spine;
+    }
+
     private View welcomeView() {
+        ScrollView sv = new ScrollView(this);
         LinearLayout mid = col();
         mid.setGravity(Gravity.CENTER);
-        mid.setPadding(dp(30), dp(20), dp(30), dp(20));
-        TextView big = tv("Wake up. See five games.\nPlay one.", 32, INK, true);
+        int pad = narrow() ? 14 : 30;
+        mid.setPadding(dp(pad), dp(14), dp(pad), dp(14));
+        TextView big = tv("Wake up. See five games.\nPlay one.",
+            narrow() ? 25 : 30, INK, true);
         big.setGravity(Gravity.CENTER);
         mid.addView(big);
-        TextView hint = tv("Point me at your ROM folder(s). I only reference the files — "
+        TextView hint = tv("Point me at your ROM folder(s). I only reference the files \u2014 "
             + "never move, rename, or delete anything. Then I draw five games, "
             + "weighted toward stuff you'll actually like, and that's your shelf "
-            + "until they're done.", 16, DIM, false);
+            + "until they're done.", narrow() ? 14 : 15, DIM, false);
         hint.setGravity(Gravity.CENTER);
-        hint.setPadding(dp(20), dp(14), dp(20), dp(24));
+        hint.setPadding(dp(6), dp(10), dp(6), dp(16));
         mid.addView(hint);
 
-        LinearLayout buttons = row();
-        buttons.setGravity(Gravity.CENTER);
-        Button add = btn("📁  Add ROM folder", v -> pickFolder());
-        add.setTextSize(19);
-        buttons.addView(add);
-        TextView gap = tv("   ", 16, DIM, false);
-        buttons.addView(gap);
-        Button demo = btn("▶  Try the demo shelf", v -> loadDemo());
-        demo.setTextSize(19);
-        buttons.addView(demo);
-        mid.addView(buttons);
+        Button add = btn("\uD83D\uDCC1  Add ROM folder", v -> pickFolder());
+        add.setTextSize(16);
+        Button demo = btn("\u25B6  Try the demo shelf", v -> loadDemo());
+        demo.setTextSize(16);
+        if (portrait()) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
+            lp.setMargins(0, dp(4), 0, dp(4));
+            mid.addView(add, lp);
+            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
+            lp2.setMargins(0, dp(4), 0, dp(4));
+            mid.addView(demo, lp2);
+        } else {
+            LinearLayout buttons = row();
+            buttons.setGravity(Gravity.CENTER);
+            buttons.addView(add, new LinearLayout.LayoutParams(0,
+                dp(50), 1));
+            buttons.addView(tv("   ", 14, DIM, false));
+            buttons.addView(demo, new LinearLayout.LayoutParams(0,
+                dp(50), 1));
+            mid.addView(buttons);
+        }
 
         TextView note = tv("Demo shelf = fake sample games so you can poke the UI "
-            + "before granting folder access.", 13, DIM, false);
+            + "before granting folder access.", 12, DIM, false);
         note.setGravity(Gravity.CENTER);
-        note.setPadding(0, dp(14), 0, 0);
+        note.setPadding(0, dp(10), 0, 0);
         mid.addView(note);
-        return mid;
+        sv.addView(mid);
+        return sv;
     }
 
     private View gameCard(JSONObject game) {
@@ -741,22 +914,25 @@ public class MainActivity extends Activity {
         spineBg.setCornerRadius(dp(8));
         spineBg.setStroke(dp(1), theme.cardTrim);
         spine.setBackground(spineBg);
-        spine.setPadding(dp(4), dp(10), dp(4), dp(10));
-        TextView spineConsole = tv(console.toUpperCase(Locale.US), 11,
+        spine.setPadding(dp(3), dp(7), dp(3), dp(7));
+        TextView spineConsole = tv(console.toUpperCase(Locale.US), 10,
             Color.rgb(255, 255, 255), true);
         spineConsole.setGravity(Gravity.CENTER);
-        spineConsole.setMaxLines(2);
+        spineConsole.setSingleLine(true);
+        spineConsole.setEllipsize(android.text.TextUtils.TruncateAt.END);
         spine.addView(spineConsole);
         android.widget.FrameLayout spineTitleWrap =
             new android.widget.FrameLayout(this);
-        TextView spineTitle = tv(title, 17, Color.rgb(255, 255, 255), true);
+        TextView spineTitle = tv(title, 15, Color.rgb(255, 255, 255), true);
         spineTitle.setGravity(Gravity.CENTER);
         spineTitle.setMaxLines(1);
         spineTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         spineTitle.setRotation(-90);
+        int spineTitleLen = Math.max(110,
+            Math.min(280, heightDp() - 210));
         android.widget.FrameLayout.LayoutParams stLp =
-            new android.widget.FrameLayout.LayoutParams(dp(300), dp(44),
-                Gravity.CENTER);
+            new android.widget.FrameLayout.LayoutParams(dp(spineTitleLen),
+                dp(38), Gravity.CENTER);
         spineTitleWrap.addView(spineTitle, stLp);
         spine.addView(spineTitleWrap, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -764,13 +940,15 @@ public class MainActivity extends Activity {
         if (done) spine.addView(tv("✓", 16, GREEN, true));
         if (tonight) spine.addView(tv("🌙", 15, GOLD, true));
         android.widget.FrameLayout.LayoutParams spineLp =
-            new android.widget.FrameLayout.LayoutParams(dp(84),
+            new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL);
+        spineLp.setMargins(dp(10), 0, dp(10), 0);
         card.addView(spine, spineLp);
 
         // ---- cover ----
         LinearLayout cover = col();
-        cover.setPadding(dp(12), dp(10), dp(12), dp(10));
+        cover.setPadding(dp(9), dp(7), dp(9), dp(7));
         cover.setBackground(panelBg(PANEL, tonight ? GOLD : accent,
             tonight ? 3 : 2));
         TextView banner = tv(console.toUpperCase(Locale.US)
@@ -790,7 +968,7 @@ public class MainActivity extends Activity {
         android.widget.FrameLayout artWrap = new android.widget.FrameLayout(this);
         TextView art = tv(title.isEmpty() ? "?"
             : title.substring(0, 1).toUpperCase(Locale.US),
-            54, Color.rgb(12, 12, 22), true);
+            40, Color.rgb(12, 12, 22), true);
         art.setGravity(Gravity.CENTER);
         GradientDrawable artBg = new GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
@@ -811,19 +989,26 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
             loadArt(artImg, artUri);
         }
+        // Art shrinks first; title/progress/Press-A always fit.
+        int artH = portrait() ? Math.max(64, Math.min(140, heightDp() / 6))
+            : Math.max(34, Math.min(118, heightDp() - 318));
         LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(130));
-        artLp.setMargins(0, dp(8), 0, dp(8));
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(artH));
+        artLp.setMargins(0, dp(5), 0, dp(5));
         cover.addView(artWrap, artLp);
 
-        TextView titleTv = tv(title, 19, done ? DIM : INK, true);
+        TextView titleTv = tv(title, narrow() ? 16 : 17, done ? DIM : INK, true);
+        titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleTv.setMaxLines(2);
         cover.addView(titleTv);
         String genre = Catalog.genreFor(title);
         String meta = (genre == null ? console : genre + " · " + console);
         String note = obj("notes").optString(id, "");
         if (!note.isEmpty()) meta += "  📝";
-        cover.addView(tv(meta, 13, DIM, false));
+        TextView metaTv = tv(meta, 12, DIM, false);
+        metaTv.setSingleLine(true);
+        metaTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        cover.addView(metaTv);
 
         View spacer = new View(this);
         cover.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1));
@@ -831,7 +1016,7 @@ public class MainActivity extends Activity {
         if (done) {
             String stamp = "beaten".equals(status) ? "✓ BEATEN"
                 : "dropped".equals(status) ? "✕ DROPPED" : "✓ DONE";
-            cover.addView(tv(stamp, 17, GREEN, true));
+            cover.addView(tv(stamp, 15, GREEN, true));
         } else {
             int bounces = p.optJSONArray("bounces") == null
                 ? 0 : p.optJSONArray("bounces").length();
@@ -840,19 +1025,19 @@ public class MainActivity extends Activity {
                 : p.optInt("sessions") + " session(s) · ~"
                     + fmtMinutes(p.optInt("minutes"))
                     + (bounces > 0 ? " · bounced " + bounces + "/3" : "");
-            cover.addView(tv(prog, 12, DIM, false));
+            cover.addView(tv(prog, 11, DIM, false));
             ProgressBar bar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
             bar.setMax(100);
             bar.setProgress((int) Math.round(progress01(game) * 100));
             cover.addView(bar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(8)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
             JSONObject raProg = raProgressFor(id);
             if (raProg != null && raProg.optInt("total") > 0) {
                 cover.addView(tv("🏆 " + raProg.optInt("earned") + "/"
                     + raProg.optInt("total") + " achievements", 12, GOLD, true));
             }
-            cover.addView(tv("▶  Press A to play", 14, GOLD, true));
+            cover.addView(tv("▶  Press A to play", 13, GOLD, true));
         }
         card.addView(cover, new android.widget.FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -945,7 +1130,7 @@ public class MainActivity extends Activity {
         String id = game.optString("id");
         int accent = Catalog.consoleColor(game.optString("console"));
         LinearLayout card = row();
-        card.setPadding(dp(10), dp(8), dp(10), dp(8));
+        card.setPadding(dp(8), dp(6), dp(8), dp(6));
         card.setBackground(panelBg(PANEL, GOLD, 1));
         card.setFocusable(true);
         card.setClickable(true);
@@ -977,10 +1162,14 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
             loadArt(img, artUri);
         }
-        card.addView(thumbWrap, new LinearLayout.LayoutParams(dp(84), dp(84)));
+        int thumbDp = narrow() || shortScreen() ? 56 : 72;
+        card.addView(thumbWrap, new LinearLayout.LayoutParams(dp(thumbDp), dp(thumbDp)));
         LinearLayout texts = col();
         texts.setPadding(dp(12), 0, 0, 0);
-        texts.addView(tv("★ " + game.optString("title"), 16, INK, true));
+        TextView ghTitle = tv("★ " + game.optString("title"), 14, INK, true);
+        ghTitle.setSingleLine(true);
+        ghTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(ghTitle);
         JSONObject p = progressFor(id);
         String sub = game.optString("console") + " · ~"
             + fmtMinutes(p.optInt("minutes")) + " played";
@@ -994,7 +1183,7 @@ public class MainActivity extends Activity {
         bar.setMax(100);
         bar.setProgress((int) Math.round(progress01(game) * 100));
         texts.addView(bar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(8)));
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
         card.addView(texts, new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         card.addView(tv("▶", 20, GOLD, true));
@@ -1731,8 +1920,8 @@ public class MainActivity extends Activity {
         if (!state.optBoolean("online")) {
             LinearLayout mid = col();
             mid.setGravity(Gravity.CENTER);
-            mid.setPadding(dp(30), dp(30), dp(30), dp(30));
-            TextView big = tv("📖 Guides need Online features", 24, INK, true);
+            mid.setPadding(dp(16), dp(16), dp(16), dp(16));
+            TextView big = tv("📖 Guides need Online features", narrow() ? 19 : 22, INK, true);
             big.setGravity(Gravity.CENTER);
             mid.addView(big);
             TextView hint = tv("The Guide browser and RetroAchievements "
@@ -1783,7 +1972,8 @@ public class MainActivity extends Activity {
             Button b = btn((sel ? "● " : "○ ") + src[0],
                 v -> { guideSource = src[1]; render(); });
             if (sel) b.setTextColor(GOLD);
-            sources.addView(b);
+            sources.addView(b, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             sources.addView(tv(" ", 13, DIM, false));
         }
         root.addView(sources);
@@ -1876,8 +2066,11 @@ public class MainActivity extends Activity {
                 }
                 boolean starred = greatestHitIds().contains(g.optString("id"));
                 LinearLayout line = row();
-                line.addView(tv(g.optString("title") + "  ("
-                    + g.optString("console") + ")", 15, INK, false),
+                TextView starTitle = tv(g.optString("title") + "  ("
+                    + g.optString("console") + ")", 14, INK, false);
+                starTitle.setSingleLine(true);
+                starTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                line.addView(starTitle,
                     new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1));
                 line.addView(btn(starred ? "★ Starred" : "☆ Star",
@@ -2186,7 +2379,7 @@ public class MainActivity extends Activity {
     // ---------------- launching ----------------
     // v1.1 launch engine. v1.0 sent a generic ACTION_VIEW to the emulator
     // package with no component and no extras; AetherSX2/NetherSX2 never
-    // boot a game that way ("wouldn't connect to the emulation").
+    // boot a game that way (Steven: "wouldn't connect to the emulation").
     // Frontends (Daijisho/ES-DE) launch PS2 as:
     //   component <pkg>/xyz.aethersx2.android.EmulationActivity,
     //   action MAIN, string extra "bootPath" = game URI,
@@ -2236,7 +2429,7 @@ public class MainActivity extends Activity {
             if (isInstalled(candidate)) installed.add(candidate);
         }
         if (installed.isEmpty()) return null;
-        // The reference device has NetherSX2 + AetherSX2 and uses NetherSX2: if separate
+        // Steven has NetherSX2 + AetherSX2 and uses NetherSX2: if separate
         // packages are present, prefer the one labelled "Nether". (If they
         // share xyz.aethersx2.android only one can exist; its label tells
         // us which, and the launch contract is identical either way.)
@@ -2613,7 +2806,7 @@ public class MainActivity extends Activity {
 
     private void renderDrawer() {
         LinearLayout root = scaffold("All apps — the way out. Long-press the title on the shelf to get here.");
-        LinearLayout top = row();
+        LinearLayout top = narrow() ? col() : row();
         top.addView(btn("⚙ Android Settings", v -> {
             try { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
             catch (Exception ignored) { toast("Settings unavailable."); }
@@ -2671,8 +2864,8 @@ public class MainActivity extends Activity {
 
     // ---------------- setup ----------------
     private TextView sectionTitle(String text) {
-        TextView t = tv(text, 19, GOLD, true);
-        t.setPadding(0, dp(22), 0, dp(8));
+        TextView t = tv(text, 17, GOLD, true);
+        t.setPadding(0, dp(16), 0, dp(6));
         return t;
     }
 
@@ -2698,7 +2891,11 @@ public class MainActivity extends Activity {
             if (r == null) continue;
             final int idx = i;
             LinearLayout line = row();
-            line.addView(tv("📁 " + r.optString("name"), 15, DIM, false));
+            TextView rootName = tv("📁 " + r.optString("name"), 14, DIM, false);
+            rootName.setSingleLine(true);
+            rootName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            line.addView(rootName, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             TextView gap = tv("  ", 14, DIM, false);
             line.addView(gap);
             line.addView(btn("Remove", v -> {
@@ -2713,7 +2910,7 @@ public class MainActivity extends Activity {
             }));
             body.addView(line);
         }
-        LinearLayout libButtons = row();
+        LinearLayout libButtons = narrow() ? col() : row();
         libButtons.addView(btn("📁 Add ROM folder", v -> pickFolder()));
         libButtons.addView(tv("  ", 14, DIM, false));
         libButtons.addView(btn("↻ Rescan folders", v -> scanAll(false)));
@@ -2727,7 +2924,7 @@ public class MainActivity extends Activity {
         // Draw mode
         body.addView(sectionTitle("🎲 Draw mode"));
         String mode = state.optString("mode", "three");
-        LinearLayout modes = row();
+        LinearLayout modes = narrow() ? col() : row();
         modes.addView(modeButton("3 consoles → 5 games", "three", mode));
         modes.addView(tv("  ", 14, DIM, false));
         modes.addView(modeButton("5 across everything", "all", mode));
@@ -2742,7 +2939,7 @@ public class MainActivity extends Activity {
             CheckBox cb = new CheckBox(this);
             cb.setText(e.getKey() + "  (" + e.getValue() + " games)");
             cb.setTextColor(INK);
-            cb.setTextSize(16);
+            cb.setTextSize(14);
             cb.setChecked(picked.contains(e.getKey()));
             cb.setOnCheckedChangeListener((button, checked) -> {
                 List<String> now = pickedConsoles();
@@ -2777,7 +2974,7 @@ public class MainActivity extends Activity {
             14, DIM, false));
         body.addView(btn("Redo taste survey", v -> { screen = "survey"; render(); }));
 
-        // Emulators — PS2 first (the PS2 pain point), then the rest.
+        // Emulators — PS2 first (Steven's pain point), then the rest.
         body.addView(sectionTitle("🕹 Emulators"));
         body.addView(tv("Auto = first known emulator found installed "
             + "(PS2 prefers NetherSX2). Change opens the full app list — "
@@ -2791,7 +2988,8 @@ public class MainActivity extends Activity {
             return a.compareToIgnoreCase(b);
         });
         for (String console : emuConsoles) {
-            LinearLayout line = row();
+            LinearLayout line = narrow() ? col() : row();
+            line.setPadding(0, dp(5), 0, dp(5));
             TextView label = tv(console + "  →  " + emulatorLabelFor(console)
                 + "\n     way: " + STRATEGY_NAMES[strategyFor(console)],
                 15, INK, false);
@@ -2860,7 +3058,7 @@ public class MainActivity extends Activity {
         CheckBox onlineBox = new CheckBox(this);
         onlineBox.setText("Online features (RetroAchievements + Guide browser)");
         onlineBox.setTextColor(INK);
-        onlineBox.setTextSize(16);
+        onlineBox.setTextSize(14);
         onlineBox.setChecked(state.optBoolean("online"));
         onlineBox.setOnCheckedChangeListener((button, checked) -> {
             try { state.put("online", checked); } catch (Exception ignored) {}
@@ -2890,7 +3088,7 @@ public class MainActivity extends Activity {
         raKeyInput.setHintTextColor(DIM);
         raKeyInput.setSingleLine(true);
         body.addView(raKeyInput);
-        LinearLayout raButtons = row();
+        LinearLayout raButtons = narrow() ? col() : row();
         raButtons.addView(btn("Save RA login", v -> {
             try {
                 state.put("raUser", raUserInput.getText().toString().trim());
@@ -2914,7 +3112,7 @@ public class MainActivity extends Activity {
         CheckBox raWeightBox = new CheckBox(this);
         raWeightBox.setText("Weight draws toward achievement sets / near-mastery");
         raWeightBox.setTextColor(INK);
-        raWeightBox.setTextSize(15);
+        raWeightBox.setTextSize(13);
         raWeightBox.setChecked(state.optBoolean("raWeight"));
         raWeightBox.setOnCheckedChangeListener((button, checked) -> {
             try { state.put("raWeight", checked); } catch (Exception ignored) {}
@@ -2942,7 +3140,7 @@ public class MainActivity extends Activity {
             + "current five remain the path to the next draw. "
             + "Veto bank: " + state.optInt("vetoBank")
             + " (earn one per finished set).", 14, DIM, false));
-        LinearLayout ghModes = row();
+        LinearLayout ghModes = narrow() ? col() : row();
         String[][] ghModeRows = {{"Earn 3→5", "earn"},
             {"Fixed 3", "fixed3"}, {"Fixed 5", "fixed5"}};
         for (String[] m : ghModeRows) {
@@ -2962,7 +3160,7 @@ public class MainActivity extends Activity {
         CheckBox shortBox = new CheckBox(this);
         shortBox.setText("Short-session mode (favour ≤10h games by your HLTB notes)");
         shortBox.setTextColor(INK);
-        shortBox.setTextSize(15);
+        shortBox.setTextSize(13);
         shortBox.setChecked(state.optBoolean("shortSession"));
         shortBox.setOnCheckedChangeListener((button, checked) -> {
             try { state.put("shortSession", checked); }
@@ -3040,7 +3238,7 @@ public class MainActivity extends Activity {
         }));
 
         body.addView(sectionTitle("ℹ About"));
-        body.addView(tv("Five at a Time v1.2 · com.soracis.fiveatatime\n"
+        body.addView(tv("Five at a Time v1.3 · com.soracis.fiveatatime\n"
             + "Bookshelf launcher: spines on a shelf, focused box pulls out "
             + "to its cover. Online features (RetroAchievements + Guide) are "
             + "opt-in and off by default; offline the app makes zero network "
@@ -3075,13 +3273,15 @@ public class MainActivity extends Activity {
                 color == current ? GOLD : theme.cardTrim);
             b.setBackground(bgd);
             b.setFocusable(true);
-            b.setPadding(dp(12), dp(8), dp(12), dp(8));
+            b.setPadding(dp(9), dp(5), dp(9), dp(5));
+            b.setMinWidth(0);
+            b.setMinimumWidth(0);
             b.setOnClickListener(v -> {
                 try { state.put(stateKey, color); } catch (Exception ignored) {}
                 save(); render(); // live preview
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
             lp.setMargins(dp(3), dp(3), dp(3), dp(3));
             rowLayout.addView(b, lp);
         }
@@ -3111,18 +3311,27 @@ public class MainActivity extends Activity {
 
         JSONObject survey = obj("survey");
         for (String genre : Catalog.GENRES) {
-            LinearLayout line = row();
-            line.setPadding(0, dp(6), 0, dp(6));
-            TextView label = tv(genre, 18, INK, true);
-            line.addView(label, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            LinearLayout block = col();
+            block.setPadding(0, dp(7), 0, dp(7));
+            TextView label = tv(genre, 16, INK, true);
+            label.setSingleLine(true);
+            block.addView(label);
             int pref = survey.optInt(genre, 1);
-            line.addView(surveyButton("❤ Love", genre, 2, pref));
-            line.addView(tv(" ", 14, DIM, false));
-            line.addView(surveyButton("OK", genre, 1, pref));
-            line.addView(tv(" ", 14, DIM, false));
-            line.addView(surveyButton("✕ No", genre, 0, pref));
-            body.addView(line);
+            LinearLayout choices = row();
+            choices.setPadding(0, dp(4), 0, 0);
+            choices.addView(surveyButton("\u2764 Love", genre, 2, pref),
+                new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            choices.addView(tv(" ", 12, DIM, false));
+            choices.addView(surveyButton("OK", genre, 1, pref),
+                new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            choices.addView(tv(" ", 12, DIM, false));
+            choices.addView(surveyButton("\u2715 No", genre, 0, pref),
+                new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            block.addView(choices);
+            body.addView(block);
         }
 
         Button done = btn("✓ Done — back to the shelf", v -> {
@@ -3131,7 +3340,7 @@ public class MainActivity extends Activity {
             screen = "home";
             render();
         });
-        done.setTextSize(18);
+        done.setTextSize(15);
         body.addView(done);
         setContentView(root);
     }

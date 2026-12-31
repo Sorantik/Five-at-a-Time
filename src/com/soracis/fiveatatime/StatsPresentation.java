@@ -86,7 +86,7 @@ final class StatsPresentation extends Presentation {
                 guideTitle.setTextColor(t.accent);
                 guideTitle.setTextSize(17);
                 guideTitle.setTypeface(Typeface.DEFAULT_BOLD);
-                guideTitle.setPadding(dp(16), dp(10), dp(16), dp(6));
+                guideTitle.setPadding(dp(12), dp(7), dp(12), dp(4));
                 guideRoot.addView(guideTitle);
                 guideWeb = new WebView(getContext());
                 WebSettings ws = guideWeb.getSettings();
@@ -142,13 +142,13 @@ final class StatsPresentation extends Presentation {
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{Theme.lighten(theme.bg, 0.10f), theme.bg});
             statsRoot.setBackground(bg);
-            statsRoot.setPadding(dp(20), dp(14), dp(20), dp(14));
+            statsRoot.setPadding(dp(14), dp(10), dp(14), dp(10));
 
             // Header: title + RA points chip
             LinearLayout header = new LinearLayout(getContext());
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
-            TextView title = tv("FIVE AT A TIME", 22, theme.accent, true);
+            TextView title = tv("FIVE AT A TIME", 18, theme.accent, true);
             title.setLetterSpacing(0.08f);
             header.addView(title);
             View spacer = new View(getContext());
@@ -162,7 +162,7 @@ final class StatsPresentation extends Presentation {
                 chipBg.setCornerRadius(dp(20));
                 chipBg.setStroke(dp(1), theme.accent);
                 chip.setBackground(chipBg);
-                chip.setPadding(dp(14), dp(6), dp(14), dp(6));
+                chip.setPadding(dp(10), dp(4), dp(10), dp(4));
                 header.addView(chip);
             }
             statsRoot.addView(header);
@@ -211,7 +211,7 @@ final class StatsPresentation extends Presentation {
                     cardBg.setStroke(dp(tonight ? 3 : 1),
                         tonight ? theme.accent : theme.cardTrim);
                     row.setBackground(cardBg);
-                    row.setPadding(dp(14), dp(8), dp(14), dp(8));
+                    row.setPadding(dp(10), dp(6), dp(10), dp(6));
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -245,7 +245,10 @@ final class StatsPresentation extends Presentation {
             // Tonight's pick button (bottom-screen touch)
             Button pick = new Button(getContext());
             pick.setText("🎲  Tonight's Pick");
-            pick.setTextSize(19);
+            pick.setTextSize(15);
+            pick.setMinWidth(0);
+            pick.setMinimumWidth(0);
+            pick.setMinHeight(dp(42));
             pick.setTextColor(android.graphics.Color.rgb(20, 16, 4));
             pick.setTypeface(Typeface.DEFAULT_BOLD);
             pick.setAllCaps(false);
@@ -253,7 +256,7 @@ final class StatsPresentation extends Presentation {
             pickBg.setColor(theme.accent);
             pickBg.setCornerRadius(dp(24));
             pick.setBackground(pickBg);
-            pick.setPadding(dp(22), dp(12), dp(22), dp(12));
+            pick.setPadding(dp(16), dp(8), dp(16), dp(8));
             pick.setOnClickListener(v -> {
                 if (listener != null) listener.onTonightsPick();
             });

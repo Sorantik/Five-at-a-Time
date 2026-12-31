@@ -70,7 +70,7 @@ final class RaClient {
             conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(20000);
-            conn.setRequestProperty("User-Agent", "FiveAtATime/1.2 (Android)");
+            conn.setRequestProperty("User-Agent", "FiveAtATime/1.3 (Android)");
             int code = conn.getResponseCode();
             if (code == 401 || code == 403) {
                 throw new RaException("RetroAchievements rejected the "

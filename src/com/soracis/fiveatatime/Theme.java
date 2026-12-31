@@ -10,7 +10,7 @@ import org.json.JSONObject;
 /**
  * Bookshelf themes. The shelf/box look never changes — themes recolor the
  * room around it: background, shelf wood, card trim, accent/focus glow,
- * text. Default is "Midnight Arcade", the dark shelf from the design mockup.
+ * text. Default is "Midnight Arcade", the dark shelf from Steven's mockup.
  * Accent/background swatch overrides layer on top of any theme.
  * Choice persists in the main state JSON (SharedPreferences), so it
  * survives updates and old-state migration untouched.
@@ -35,7 +35,7 @@ final class Theme {
     }
 
     static final Theme[] ALL = {
-        // DEFAULT dark goldish-brown wood + gold accents,
+        // DEFAULT (Steven): dark goldish-brown wood + gold accents,
         // near-black background, cream/gold text — the mockup look.
         new Theme("midnight", "Midnight Shelf",
             Color.rgb(14, 11, 8), Color.rgb(34, 26, 18),

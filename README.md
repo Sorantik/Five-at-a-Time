@@ -1,14 +1,14 @@
 # Five at a Time — AYN Thor home launcher
 
 A tiny launcher for a huge Thor library: whole systems get forgotten
-(tons of PS2 games) and choice paralysis means tinkering instead of
-playing. Five at a Time is a tiny home launcher: wake the Thor,
+whole systems (tons of PS2 games), and choice paralysis means tinkering
+instead of playing. Five at a Time is a tiny home launcher: wake the Thor,
 see ONLY your current five games on a cartridge shelf, tap one to launch it
 in the right emulator.
 
-- Package `com.soracis.fiveatatime`, v1.2 (versionCode 3), minSdk 26,
+- Package `com.soracis.fiveatatime`, v1.3 (versionCode 4), minSdk 26,
   targetSdk 34. Native Java, no Gradle, no dependencies.
-- APK: `../FiveAtATime-v1.2.apk` (plain filename, keep the `.apk`).
+- APK: `../FiveAtATime-v1.3.apk` (plain filename, keep the `.apk`).
 - Signing keystore: `../.five-at-a-time.keystore` (created on first build;
   password lives in `build.sh` only). **Keep it** — every update must use
   the same key or Android refuses to install over the old version and the
@@ -101,7 +101,7 @@ stays high-contrast in all of them. Icon unchanged (`make_icon.py`).
   activity, strategy, URI/path sent) for screenshotting, with
   "Pick emulator app", "Try another way", and "Open emulator only"
   (manual load floor). Setup shows per-console emulator (PS2 first,
-  auto prefers a "Nether"-labelled package — The reference device has NetherSX2 +
+  auto prefers a "Nether"-labelled package — the user has NetherSX2 +
   AetherSX2 and uses NetherSX2), current strategy, Change/Test/Auto,
   and the last launch attempt. Test launches the console's first
   library game.
@@ -146,11 +146,21 @@ stays high-contrast in all of them. Icon unchanged (`make_icon.py`).
 
 v1.0 on-device (2026-12-31): app generally worked, but PS2 launching
 failed and the app picker was too limited (all consoles) — see v1.1
-rework above. v1.2 is the consolidated batch (batch ideas first,
+rework above. v1.2 is the consolidated batch (the user: batch ideas first,
 then one build; "clean it up, make it pretty" around the bookshelf
-reference). Still untested on Thor: v1.1/v1.2 direct-contract PS2 boot
-into his NetherSX2 build, picker completeness/feel, spine pull-out
-animation smoothness, themes/Follow System, RA matching against his real
+reference). v1.3 is the responsive-layout fix after the user's OnePlus 13 phone test
+of v1.2 (cramped portrait: welcome buttons crushed into a column, taste
+labels wrapping mid-word, oversized buttons, portrait shelf stacked,
+landscape cover cut off at the bottom, clipped spine titles). Sizing is
+now width/orientation driven: compact buttons globally (14sp/13sp,
+42dp min height, no 88dp minimum width), two-row header on narrow
+screens, welcome buttons stacked full-width in portrait, taste label on
+its own line above compact Love/OK/No choices, portrait shelf = five
+spines in a row on the plank with the pulled-out cover below, cover art
+shrinks before title/progress/Press-A, spine titles ellipsized to fit.
+Still untested on Thor: v1.1/v1.2 direct-contract PS2 boot
+into the reference NetherSX2 build, picker completeness/feel, spine pull-out
+animation smoothness, themes/Follow System, RA matching against the real
 library + key, Guide WebView on both screens, box-art discovery in his
 folder layout, Greatest Hits flow, launcher-as-home, session estimation.
 
