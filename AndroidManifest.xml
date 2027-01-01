@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.soracis.fiveatatime"
-    android:versionCode="4"
-    android:versionName="1.3">
+    android:versionCode="5"
+    android:versionName="1.4">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
     <!-- INTERNET is for the opt-in Online features only
-         (RetroAchievements + Guide browser), gated by an in-app toggle
+         (RetroAchievements + Guide + libretro cover art), gated by an in-app toggle
          that is OFF by default: offline, the app makes zero network
          calls. No storage permission: ROM folders are granted
          one-by-one through the system folder picker (SAF) and only

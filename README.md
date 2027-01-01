@@ -1,14 +1,14 @@
 # Five at a Time — AYN Thor home launcher
 
-A tiny launcher for a huge Thor library: whole systems get forgotten
+Steven's design (approved 2026-12-31): his Thor library is huge, he forgets
 whole systems (tons of PS2 games), and choice paralysis means tinkering
 instead of playing. Five at a Time is a tiny home launcher: wake the Thor,
 see ONLY your current five games on a cartridge shelf, tap one to launch it
 in the right emulator.
 
-- Package `com.soracis.fiveatatime`, v1.3 (versionCode 4), minSdk 26,
+- Package `com.soracis.fiveatatime`, v1.4 (versionCode 5), minSdk 26,
   targetSdk 34. Native Java, no Gradle, no dependencies.
-- APK: `../FiveAtATime-v1.3.apk` (plain filename, keep the `.apk`).
+- APK: `../FiveAtATime-v1.4.apk` (plain filename, keep the `.apk`).
 - Signing keystore: `../.five-at-a-time.keystore` (created on first build;
   password lives in `build.sh` only). **Keep it** — every update must use
   the same key or Android refuses to install over the old version and the
@@ -17,7 +17,7 @@ in the right emulator.
   `../../../proactivity/shiftquick-apk/toolchain/`, JDK 17 +
   android-34/build-tools 34.0.0; `JAVA_HOME`/`ANDROID_HOME` override).
 - INTERNET permission exists for the opt-in Online features only
-  (RetroAchievements + Guide browser), behind an in-app toggle that is
+  (RetroAchievements + Guide browser + libretro cover art), behind an in-app toggle that is
   OFF by default: offline, the app makes zero network calls. No storage
   permission. ROM folders are granted via the system folder picker (SAF,
   persisted grants) and files are only ever referenced — never moved,
@@ -32,9 +32,10 @@ Bookshelf: the five stand as game-box SPINES on a wooden shelf plank
 (vertical spine titles, console banners/colors, like books/console boxes).
 The focused box PULLS OUT and TURNS to face you (rotationY flip with camera
 distance, ~280ms, cancels cleanly on rapid D-pad movement) showing the full
-cover — box art from your ROM folders when found (same-name images or
+cover — cached libretro boxart when downloaded (see Cover art below),
+else box art from your ROM folders when found (same-name images or
 boxart/covers/artwork folders, referenced via SAF, thumbnails cached),
-generated label art otherwise. Tap a spine to pull it out; tap the cover
+else generated label art. Tap a spine to pull it out; tap the cover
 (or A/Enter) to play; long-press = menu. Greatest Hits row beneath the
 shelf, progress/Tonight's Pick panel in the footer, RA points + Guide +
 Theme chips in the top bar. D-pad/controller friendly throughout.
@@ -76,7 +77,7 @@ stays high-contrast in all of them. Icon unchanged (`make_icon.py`).
   (guideline, not a jail).
 - **Emulator launching (v1.1 rework)**: v1.0 sent a generic ACTION_VIEW
   to the emulator package with no component/extras — AetherSX2/NetherSX2
-  never boot a game that way (the user on-device 2026-12-31: PS2 "wouldn't
+  never boot a game that way (Steven on-device 2026-12-31: PS2 "wouldn't
   connect to the emulation", and the name-only picker dialog had "not
   enough options to be able to select a certain app", all consoles).
   v1.1 launch strategies, remembered per console, cycled with
@@ -101,7 +102,7 @@ stays high-contrast in all of them. Icon unchanged (`make_icon.py`).
   activity, strategy, URI/path sent) for screenshotting, with
   "Pick emulator app", "Try another way", and "Open emulator only"
   (manual load floor). Setup shows per-console emulator (PS2 first,
-  auto prefers a "Nether"-labelled package — the user has NetherSX2 +
+  auto prefers a "Nether"-labelled package — Steven has NetherSX2 +
   AetherSX2 and uses NetherSX2), current strategy, Change/Test/Auto,
   and the last launch attempt. Test launches the console's first
   library game.
@@ -130,6 +131,25 @@ stays high-contrast in all of them. Icon unchanged (`make_icon.py`).
   chip, recent unlocks, per-game achievement progress. Optional draw
   weighting toward sets/near-mastery uses cached data only and never
   blocks a draw. Plain-language errors for bad key/offline.
+- **Cover art (v1.4, opt-in)**: real boxart from
+  thumbnails.libretro.com `Named_Boxarts` (the public source RetroArch
+  uses — no account, no API key; ScreenScraper deliberately deferred by
+  Steven's choice, no login fields). Same Online toggle, off = zero
+  network. When on, covers fetch sequentially for the current five +
+  Greatest Hits + Continue game only (never the whole library): one
+  directory-listing fetch per system (cached on-device 30 days), titles
+  normalized (region/disc/language tags, punctuation, articles,
+  version/edition dropped) and fuzzy-matched preferring USA, then
+  World/Europe; listing hrefs used verbatim for image URLs. Images
+  cache in internal storage keyed by console+title and keep showing
+  offline. Fallback order: cached cover → local folder art → generated
+  label art; the shelf never blocks on network (label/local first,
+  cover swaps in). No-match games are remembered 30 days so the server
+  isn't hammered. Setup → Online shows cached count, Refresh covers,
+  Clear cover cache. Covers show on the pulled-out cover card
+  (portrait + landscape), Greatest Hits cards, bottom-screen rows, and
+  the trophy shelf; spines stay spine-styled. Switch has no libretro
+  thumbnail directory, so Switch games keep local/label art.
 - **Guide tab**: in-app browser (no scraping) opening GameFAQs /
   StrategyWiki / web search for a picked game from the five, Greatest
   Hits, or Continue. Same Online toggle; bottom screen mirrors the guide.
@@ -146,9 +166,19 @@ stays high-contrast in all of them. Icon unchanged (`make_icon.py`).
 
 v1.0 on-device (2026-12-31): app generally worked, but PS2 launching
 failed and the app picker was too limited (all consoles) — see v1.1
-rework above. v1.2 is the consolidated batch (the user: batch ideas first,
+rework above. v1.2 is the consolidated batch (Steven: batch ideas first,
 then one build; "clean it up, make it pretty" around the bookshelf
-reference). v1.3 is the responsive-layout fix after the user's OnePlus 13 phone test
+reference). v1.4 is libretro cover art (above) + the v1.3-screenshot layout
+leftovers: landscape focused cover fully fits shelf height (art shrinks
+first, subtitle hidden on short screens, title one line, gentler
+pull-out scale), spine titles drawn on canvas so the beginning always
+shows with ellipsis at the end (rotated TextViews clipped the start),
+and the portrait pulled-out cover is wide/short like a real box (a
+dp-as-pixels width bug made it a skinny tower) with full title and
+one-line Press-A. The home Greatest Hits row only shows when there's
+real vertical room (≥700dp landscape / ≥980dp portrait); Hits stay one
+tap away. Status: awaiting Steven's retest (enable Online, watch covers
+swap in). v1.3 was the responsive-layout fix after Steven's OnePlus 13 phone test
 of v1.2 (cramped portrait: welcome buttons crushed into a column, taste
 labels wrapping mid-word, oversized buttons, portrait shelf stacked,
 landscape cover cut off at the bottom, clipped spine titles). Sizing is
@@ -159,8 +189,8 @@ its own line above compact Love/OK/No choices, portrait shelf = five
 spines in a row on the plank with the pulled-out cover below, cover art
 shrinks before title/progress/Press-A, spine titles ellipsized to fit.
 Still untested on Thor: v1.1/v1.2 direct-contract PS2 boot
-into the reference NetherSX2 build, picker completeness/feel, spine pull-out
-animation smoothness, themes/Follow System, RA matching against the real
+into his NetherSX2 build, picker completeness/feel, spine pull-out
+animation smoothness, themes/Follow System, RA matching against his real
 library + key, Guide WebView on both screens, box-art discovery in his
 folder layout, Greatest Hits flow, launcher-as-home, session estimation.
 

@@ -2,6 +2,8 @@ package com.soracis.fiveatatime;
 
 import android.app.Presentation;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -16,6 +18,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -204,7 +208,8 @@ final class StatsPresentation extends Presentation {
                     boolean isDone = g.optBoolean("done");
                     boolean tonight = g.optBoolean("tonight");
                     LinearLayout row = new LinearLayout(getContext());
-                    row.setOrientation(LinearLayout.VERTICAL);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
                     GradientDrawable cardBg = new GradientDrawable();
                     cardBg.setColor(theme.panel);
                     cardBg.setCornerRadius(dp(12));
@@ -218,26 +223,45 @@ final class StatsPresentation extends Presentation {
                     lp.setMargins(0, dp(4), 0, dp(4));
                     row.setLayoutParams(lp);
 
+                    // Cached libretro cover thumb when present.
+                    String coverPath = g.optString("coverPath", "");
+                    if (!coverPath.isEmpty()) {
+                        ImageView thumb = new ImageView(getContext());
+                        thumb.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                        loadThumb(thumb, coverPath);
+                        LinearLayout.LayoutParams tlp =
+                            new LinearLayout.LayoutParams(dp(44), dp(56));
+                        tlp.setMargins(0, 0, dp(10), 0);
+                        row.addView(thumb, tlp);
+                    }
+                    LinearLayout texts = new LinearLayout(getContext());
+                    texts.setOrientation(LinearLayout.VERTICAL);
                     String head = (isDone ? "✓ " : tonight ? "🌙 " : "• ")
                         + g.optString("title")
                         + "   (" + g.optString("console") + ")"
                         + (tonight ? "   TONIGHT'S PICK" : "");
-                    row.addView(tv(head, 17,
-                        tonight ? theme.accent : theme.ink, true));
+                    TextView headTv = tv(head, 17,
+                        tonight ? theme.accent : theme.ink, true);
+                    headTv.setSingleLine(true);
+                    headTv.setEllipsize(
+                        android.text.TextUtils.TruncateAt.END);
+                    texts.addView(headTv);
                     String sub = g.optString("progressText");
                     int raTotal = g.optInt("raTotal", 0);
                     if (raTotal > 0) {
                         sub += "   ·   🏆 " + g.optInt("raEarned")
                             + "/" + raTotal + " achievements";
                     }
-                    row.addView(tv(sub, 13, theme.dim, false));
+                    texts.addView(tv(sub, 13, theme.dim, false));
                     ProgressBar bar = new ProgressBar(getContext(), null,
                         android.R.attr.progressBarStyleHorizontal);
                     bar.setMax(100);
                     bar.setProgress((int) Math.round(
                         g.optDouble("progress01", 0) * 100));
-                    row.addView(bar, new LinearLayout.LayoutParams(
+                    texts.addView(bar, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(10)));
+                    row.addView(texts, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
                     body.addView(row);
                 }
             }
@@ -311,14 +335,59 @@ final class StatsPresentation extends Presentation {
             JSONArray trophies = s.optJSONArray("trophies");
             if (trophies != null && trophies.length() > 0) {
                 body.addView(tv("🏆 TROPHY SHELF", 14, theme.dim, true));
-                StringBuilder tb = new StringBuilder();
+                HorizontalScrollView thsv = new HorizontalScrollView(getContext());
+                LinearLayout trow = new LinearLayout(getContext());
+                trow.setOrientation(LinearLayout.HORIZONTAL);
                 for (int i = 0; i < trophies.length(); i++) {
-                    if (i > 0) tb.append("   ·   ");
-                    tb.append(trophies.optString(i));
+                    JSONObject to = trophies.optJSONObject(i);
+                    String tTitle = to != null ? to.optString("title")
+                        : trophies.optString(i);
+                    String tCover = to != null
+                        ? to.optString("coverPath", "") : "";
+                    LinearLayout cell = new LinearLayout(getContext());
+                    cell.setOrientation(LinearLayout.VERTICAL);
+                    cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                    if (!tCover.isEmpty()) {
+                        ImageView thumb = new ImageView(getContext());
+                        thumb.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                        loadThumb(thumb, tCover);
+                        cell.addView(thumb, new LinearLayout.LayoutParams(
+                            dp(56), dp(72)));
+                    }
+                    TextView tt = tv("🏆 " + tTitle, 12, theme.ink, false);
+                    tt.setGravity(Gravity.CENTER);
+                    tt.setMaxLines(2);
+                    tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    cell.addView(tt, new LinearLayout.LayoutParams(dp(84),
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                    LinearLayout.LayoutParams clp =
+                        new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+                    clp.setMargins(dp(4), dp(4), dp(4), dp(4));
+                    trow.addView(cell, clp);
                 }
-                body.addView(tv(tb.toString(), 14, theme.ink, false));
+                thsv.addView(trow);
+                body.addView(thsv);
             }
         } catch (Exception ignored) {}
+    }
+
+    private void loadThumb(ImageView target, String path) {
+        new Thread(() -> {
+            try {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(path, bounds);
+                int sample = 1;
+                while (bounds.outWidth / sample > 320
+                        || bounds.outHeight / sample > 320) sample *= 2;
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                Bitmap bmp = BitmapFactory.decodeFile(path, opts);
+                if (bmp != null) ui.post(() -> target.setImageBitmap(bmp));
+            } catch (Exception ignored) {}
+        }).start();
     }
 
     private final Runnable ticker = new Runnable() {

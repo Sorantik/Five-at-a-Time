@@ -46,8 +46,11 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.URLEncoder;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -69,7 +72,8 @@ import java.util.regex.Pattern;
  * ROM files are only ever referenced through SAF grants; never moved,
  * renamed, or deleted. Bookshelf design: the five stand as game-box
  * spines on a wooden shelf; the focused box pulls out and turns to show
- * its cover. Online features (RetroAchievements, Guide) are behind an
+ * its cover. Online features (RetroAchievements, Guide, libretro
+ * cover art) are behind an
  * in-app toggle, OFF by default — offline, the app makes zero network
  * calls. All state on-device.
  */
@@ -100,6 +104,8 @@ public class MainActivity extends Activity {
     private WebView guideWeb;
     private String guideMirrorUrl = "";
     private final Map<String, Bitmap> artCache = new HashMap<>();
+    private boolean fetchingCovers = false;
+    private final Set<String> coverAttempted = new HashSet<>();
 
     // ---------------- state ----------------
     private JSONObject freshState() {
@@ -139,6 +145,9 @@ public class MainActivity extends Activity {
             s.put("notes", new JSONObject());
             s.put("shortSession", false);
             s.put("vetoBank", 0);
+            // v1.4 libretro covers (migration fills these in).
+            s.put("coverMiss", new JSONObject());
+            s.put("coverListingTs", new JSONObject());
         } catch (Exception ignored) {}
         return s;
     }
@@ -466,6 +475,7 @@ public class MainActivity extends Activity {
             default: renderHome(); break;
         }
         updatePresentation();
+        maybeFetchCovers(false, false);
     }
 
     private LinearLayout scaffold(String subtitle) {
@@ -484,7 +494,7 @@ public class MainActivity extends Activity {
         // Hidden escape hatch: long-press the title.
         title.setOnLongClickListener(v -> { escapeHatch(); return true; });
         titleRow.addView(title);
-        titleRow.addView(tv("  v1.3", 12, DIM, false));
+        titleRow.addView(tv("  v1.4", 12, DIM, false));
         View spacer = new View(this);
         titleRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
         JSONObject raCache = obj("raCache");
@@ -535,8 +545,9 @@ public class MainActivity extends Activity {
             TextView sub = tv(subtitle, narrow() ? 13 : 14, DIM, false);
             sub.setPadding(0, dp(4), 0, dp(6));
             if (shortScreen()) {
-                sub.setSingleLine(true);
-                sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                // Landscape phone: subtitle costs shelf height the cover
+                // needs. Hide it; the shelf speaks for itself.
+                sub.setVisibility(View.GONE);
             }
             root.addView(sub);
         }
@@ -657,8 +668,10 @@ public class MainActivity extends Activity {
                     .setInterpolator(new DecelerateInterpolator()).start();
             };
             showCover[0].run();
+            // NOTE: width must go through dp() — v1.3 passed a dp number
+            // as raw pixels, making the portrait cover a skinny tower.
             LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(
-                Math.min(widthDp() - 24, 340),
+                dp(Math.min(widthDp() - 24, 360)),
                 ViewGroup.LayoutParams.MATCH_PARENT);
             coverLp.gravity = Gravity.CENTER_HORIZONTAL;
             coverLp.setMargins(0, dp(4), 0, dp(6));
@@ -688,7 +701,12 @@ public class MainActivity extends Activity {
 
         // Greatest Hits row beneath the shelf (wide cover cards).
         List<String> hitIds = greatestHitIds();
-        if (!hitIds.isEmpty() && !shortScreen()) {
+        // Home GH row only when there's real vertical room (tall
+        // screens); on Thor 540dp / portrait phones it would steal
+        // shelf height and re-clip the pulled-out cover. Hits are
+        // always one tap away via the ★ Hits button.
+        if (!hitIds.isEmpty()
+                && heightDp() >= (portrait() ? 980 : 700)) {
             LinearLayout ghHead = row();
             ghHead.addView(tv("★ Greatest Hits", 17, INK, true));
             View ghSpacer = new View(this);
@@ -787,14 +805,12 @@ public class MainActivity extends Activity {
         spine.addView(cons, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT));
+        SpineTitleView t = new SpineTitleView(this, title,
+            Color.rgb(255, 255, 255), dp(14));
         android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
-        TextView t = tv(title, 14, Color.rgb(255, 255, 255), true);
-        t.setGravity(Gravity.CENTER);
-        t.setSingleLine(true);
-        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        t.setRotation(-90);
         wrap.addView(t, new android.widget.FrameLayout.LayoutParams(
-            dp(104), dp(36), Gravity.CENTER));
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT));
         spine.addView(wrap, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         String marks = (starred ? "\u2605" : "") + (isDone(id) ? "\u2713" : "")
@@ -921,19 +937,18 @@ public class MainActivity extends Activity {
         spineConsole.setSingleLine(true);
         spineConsole.setEllipsize(android.text.TextUtils.TruncateAt.END);
         spine.addView(spineConsole);
+        // Canvas-drawn spine title: a rotated TextView wider than its
+        // parent gets clipped at the START by the parent (v1.3 bug:
+        // "…liens Versus Preda."). SpineTitleView ellipsizes to the
+        // spine height with the beginning always visible.
         android.widget.FrameLayout spineTitleWrap =
             new android.widget.FrameLayout(this);
-        TextView spineTitle = tv(title, 15, Color.rgb(255, 255, 255), true);
-        spineTitle.setGravity(Gravity.CENTER);
-        spineTitle.setMaxLines(1);
-        spineTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        spineTitle.setRotation(-90);
-        int spineTitleLen = Math.max(110,
-            Math.min(280, heightDp() - 210));
-        android.widget.FrameLayout.LayoutParams stLp =
-            new android.widget.FrameLayout.LayoutParams(dp(spineTitleLen),
-                dp(38), Gravity.CENTER);
-        spineTitleWrap.addView(spineTitle, stLp);
+        SpineTitleView spineTitle = new SpineTitleView(this, title,
+            Color.rgb(255, 255, 255), dp(15));
+        spineTitleWrap.addView(spineTitle,
+            new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         spine.addView(spineTitleWrap, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         if (starred) spine.addView(tv("★", 16, GOLD, true));
@@ -964,42 +979,36 @@ public class MainActivity extends Activity {
         banner.setPadding(dp(6), dp(4), dp(6), dp(4));
         cover.addView(banner);
 
-        // Box art front when available, generated label art otherwise.
+        // Box art front: cached libretro cover, else local folder art,
+        // else generated label art. Never blocks on network.
         android.widget.FrameLayout artWrap = new android.widget.FrameLayout(this);
-        TextView art = tv(title.isEmpty() ? "?"
-            : title.substring(0, 1).toUpperCase(Locale.US),
-            40, Color.rgb(12, 12, 22), true);
-        art.setGravity(Gravity.CENTER);
-        GradientDrawable artBg = new GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            new int[]{accent, darken(accent)});
-        artBg.setCornerRadius(dp(10));
-        art.setBackground(artBg);
-        art.setAlpha(done ? 0.45f : 1f);
-        artWrap.addView(art, new android.widget.FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT));
-        String artUri = game.optString("art", "");
-        if (!artUri.isEmpty()) {
-            ImageView artImg = new ImageView(this);
-            artImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            artImg.setAlpha(done ? 0.55f : 1f);
-            artWrap.addView(artImg, new android.widget.FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-            loadArt(artImg, artUri);
+        addArt(artWrap, game, done);
+        // Art shrinks first; banner/title/meta/progress/Press-A always
+        // fit. Budget (dp): landscape phone 800x360 -> header 42 +
+        // plank 21 + footer 42 + root padding 20 = shelf ~235, card
+        // ~227 after margins; fixed cover content ~120 (banner 24,
+        // title 20, meta 15, progress 14, bar 6, Press-A 17, padding
+        // and margins ~24), so art gets ~60 and everything fits with
+        // room for the RA line. Thor 960x540 -> shelf ~390, art 110.
+        // Portrait cover is ~340dp wide; art ~210 keeps a real-box
+        // aspect instead of the v1.3 tall skinny tower.
+        int artH;
+        if (portrait()) {
+            int coverW = Math.min(widthDp() - 24, 360);
+            artH = Math.max(110, Math.min(200, (coverW - 18) * 58 / 100));
+        } else if (shortScreen()) {
+            artH = Math.max(36, Math.min(64, heightDp() - 300));
+        } else {
+            artH = Math.max(64, Math.min(110, heightDp() - 300));
         }
-        // Art shrinks first; title/progress/Press-A always fit.
-        int artH = portrait() ? Math.max(64, Math.min(140, heightDp() / 6))
-            : Math.max(34, Math.min(118, heightDp() - 318));
         LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(artH));
         artLp.setMargins(0, dp(5), 0, dp(5));
         cover.addView(artWrap, artLp);
 
-        TextView titleTv = tv(title, narrow() ? 16 : 17, done ? DIM : INK, true);
+        TextView titleTv = tv(title, shortScreen() ? 15 : narrow() ? 16 : 17, done ? DIM : INK, true);
         titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        titleTv.setMaxLines(2);
+        titleTv.setMaxLines(shortScreen() ? 1 : 2);
         cover.addView(titleTv);
         String genre = Catalog.genreFor(title);
         String meta = (genre == null ? console : genre + " · " + console);
@@ -1037,7 +1046,9 @@ public class MainActivity extends Activity {
                 cover.addView(tv("🏆 " + raProg.optInt("earned") + "/"
                     + raProg.optInt("total") + " achievements", 12, GOLD, true));
             }
-            cover.addView(tv("▶  Press A to play", 13, GOLD, true));
+            TextView pressA = tv("▶  Press A to play", 13, GOLD, true);
+            pressA.setSingleLine(true);
+            cover.addView(pressA);
         }
         card.addView(cover, new android.widget.FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1067,8 +1078,10 @@ public class MainActivity extends Activity {
                         spine.setVisibility(View.GONE);
                         cover.setVisibility(View.VISIBLE);
                         v.setRotationY(-88f);
-                        v.animate().rotationY(0f).scaleX(1.05f).scaleY(1.05f)
-                            .translationY(-dp(10)).setDuration(170)
+                        float grow = shortScreen() ? 1.02f : 1.05f;
+                        v.animate().rotationY(0f).scaleX(grow).scaleY(grow)
+                            .translationY(-dp(shortScreen() ? 4 : 10))
+                            .setDuration(170)
                             .setInterpolator(new DecelerateInterpolator())
                             .start();
                     }).start();
@@ -1095,6 +1108,294 @@ public class MainActivity extends Activity {
             return Math.max(byTime, byRa);
         }
         return byTime;
+    }
+
+
+    // ---------------- libretro cover art (online, opt-in) ----------------
+    // Source: thumbnails.libretro.com Named_Boxarts (public, no key).
+    // Gated by the Online toggle: off = zero network, cached covers and
+    // local/label art still show. Fetch targets only current five +
+    // Greatest Hits + Continue game; images cache in internal storage
+    // keyed by console+normalized title so they persist offline.
+
+    private File coversDir() {
+        File d = new File(getFilesDir(), "covers");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    private File cachedCoverFile(JSONObject game) {
+        String key = game.optString("console") + "|"
+            + CoverClient.normalizeTitle(game.optString("title"));
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-1")
+                .digest(key.getBytes("UTF-8"));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : hash) hex.append(String.format("%02x", b));
+            return new File(coversDir(), hex + ".png");
+        } catch (Exception e) {
+            return new File(coversDir(), "cover.png");
+        }
+    }
+
+    private boolean hasCachedCover(JSONObject game) {
+        File f = cachedCoverFile(game);
+        return f.exists() && f.length() > 0;
+    }
+
+    private int cachedCoverCount() {
+        File[] files = coversDir().listFiles(
+            (dir, name) -> name.endsWith(".png"));
+        return files == null ? 0 : files.length;
+    }
+
+    /**
+     * Fill an art frame: generated label art at the back, then local
+     * folder art, then cached libretro cover on top (fallback order:
+     * cached cover -> local art -> label). Synchronous file-exists
+     * checks only; bitmap decode is async. Never touches network.
+     */
+    private void addArt(android.widget.FrameLayout wrap, JSONObject game,
+                        boolean done) {
+        String title = game.optString("title", "Unknown");
+        int accent = Catalog.consoleColor(game.optString("console"));
+        TextView art = tv(title.isEmpty() ? "?"
+            : title.substring(0, 1).toUpperCase(Locale.US),
+            40, Color.rgb(12, 12, 22), true);
+        art.setGravity(Gravity.CENTER);
+        GradientDrawable artBg = new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            new int[]{accent, darken(accent)});
+        artBg.setCornerRadius(dp(10));
+        art.setBackground(artBg);
+        art.setAlpha(done ? 0.45f : 1f);
+        wrap.addView(art, new android.widget.FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT));
+        String artUri = game.optString("art", "");
+        if (hasCachedCover(game)) {
+            ImageView img = new ImageView(this);
+            img.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            img.setAlpha(done ? 0.55f : 1f);
+            wrap.addView(img, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+            loadCoverFile(img, cachedCoverFile(game));
+        } else if (!artUri.isEmpty()) {
+            ImageView img = new ImageView(this);
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            img.setAlpha(done ? 0.55f : 1f);
+            wrap.addView(img, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+            loadArt(img, artUri);
+        }
+    }
+
+    private void loadCoverFile(ImageView target, File file) {
+        String key = "cover:" + file.getAbsolutePath();
+        Bitmap cached = artCache.get(key);
+        if (cached != null) { target.setImageBitmap(cached); return; }
+        new Thread(() -> {
+            try {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+                int sample = 1;
+                while (bounds.outWidth / sample > 640
+                        || bounds.outHeight / sample > 640) sample *= 2;
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                Bitmap bmp = BitmapFactory.decodeFile(
+                    file.getAbsolutePath(), opts);
+                if (bmp != null) {
+                    artCache.put(key, bmp);
+                    ui.post(() -> target.setImageBitmap(bmp));
+                }
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
+    private List<JSONObject> coverTargets() {
+        List<JSONObject> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String id : currentSetIds()) {
+            JSONObject g = gameById(id);
+            if (g != null && seen.add(id)) out.add(g);
+        }
+        for (String id : greatestHitIds()) {
+            JSONObject g = gameById(id);
+            if (g != null && seen.add(id)) out.add(g);
+        }
+        JSONObject last = gameById(state.optString("lastPlayedId", ""));
+        if (last != null && seen.add(last.optString("id"))) out.add(last);
+        return out;
+    }
+
+    private File listingCacheFile(String systemDir) {
+        File d = new File(getFilesDir(), "cover-listings");
+        if (!d.exists()) d.mkdirs();
+        return new File(d, systemDir.replaceAll("[^A-Za-z0-9]+", "_") + ".txt");
+    }
+
+    /** Listing from on-device cache (30 days) or network. Online only. */
+    private List<CoverClient.Entry> listingFor(String systemDir,
+                                               boolean force)
+            throws Exception {
+        File cache = listingCacheFile(systemDir);
+        long ts = obj("coverListingTs").optLong(systemDir, 0);
+        boolean fresh = cache.exists() && cache.length() > 0
+            && System.currentTimeMillis() - ts < 30L * 24 * 3600 * 1000;
+        if (fresh && !force) {
+            List<CoverClient.Entry> out = new ArrayList<>();
+            String text = new String(java.nio.file.Files.readAllBytes(
+                cache.toPath()), "UTF-8");
+            for (String line : text.split("\n")) {
+                int tab = line.indexOf('\t');
+                if (tab > 0) out.add(new CoverClient.Entry(
+                    line.substring(0, tab), line.substring(tab + 1)));
+            }
+            if (!out.isEmpty()) return out;
+        }
+        List<CoverClient.Entry> entries = CoverClient.fetchListing(systemDir);
+        StringBuilder sb = new StringBuilder();
+        for (CoverClient.Entry e : entries) {
+            sb.append(e.href).append('\t').append(e.name).append('\n');
+        }
+        try (FileOutputStream fos = new FileOutputStream(cache)) {
+            fos.write(sb.toString().getBytes("UTF-8"));
+        }
+        ui.post(() -> {
+            try { obj("coverListingTs").put(systemDir,
+                System.currentTimeMillis()); } catch (Exception ignored) {}
+            save();
+        });
+        return entries;
+    }
+
+    /**
+     * Fetch missing covers for current five + Greatest Hits + Continue.
+     * ONLY runs when the Online toggle is on; sequential downloads, one
+     * listing fetch per system, label/local art shows until a cover
+     * arrives and then swaps in via re-render. No-match games are
+     * remembered (coverMiss, 30 days) so we don't hammer the server.
+     */
+    private void maybeFetchCovers(boolean force, boolean announce) {
+        if (!state.optBoolean("online")) {
+            if (announce) toast("Online features are off — turn them on "
+                + "in Setup first. Cached covers still show offline.");
+            return;
+        }
+        if (fetchingCovers) {
+            if (announce) toast("Cover fetch already running…");
+            return;
+        }
+        final List<JSONObject> targets = new ArrayList<>();
+        JSONObject miss = obj("coverMiss");
+        for (JSONObject g : coverTargets()) {
+            if (hasCachedCover(g) && !force) continue;
+            String id = g.optString("id");
+            if (!force && coverAttempted.contains(id)) continue;
+            long missTs = miss.optLong(id, 0);
+            if (!force && missTs > 0 && System.currentTimeMillis() - missTs
+                    < 30L * 24 * 3600 * 1000) continue;
+            if (CoverClient.dirsFor(g.optString("console")).length == 0) {
+                continue;
+            }
+            targets.add(g);
+        }
+        if (targets.isEmpty()) {
+            if (announce) toast("Covers up to date — "
+                + cachedCoverCount() + " cached on-device.");
+            return;
+        }
+        fetchingCovers = true;
+        if (announce) toast("Fetching cover art…");
+        new Thread(() -> {
+            int got = 0, missed = 0;
+            Map<String, List<CoverClient.Entry>> listings = new HashMap<>();
+            for (JSONObject g : targets) {
+                String id = g.optString("id");
+                coverAttempted.add(id);
+                boolean ok = false;
+                for (String dir : CoverClient.dirsFor(
+                        g.optString("console"))) {
+                    try {
+                        List<CoverClient.Entry> entries = listings.get(dir);
+                        if (entries == null) {
+                            entries = listingFor(dir, force);
+                            listings.put(dir, entries);
+                        }
+                        CoverClient.Entry match = CoverClient.bestMatch(
+                            g.optString("title"), entries);
+                        if (match == null) continue;
+                        byte[] png = CoverClient.fetchImage(dir, match);
+                        if (png.length < 100) continue;
+                        File dest = cachedCoverFile(g);
+                        File tmp = new File(dest.getParentFile(),
+                            dest.getName() + ".tmp");
+                        try (FileOutputStream fos =
+                                 new FileOutputStream(tmp)) {
+                            fos.write(png);
+                        }
+                        if (tmp.renameTo(dest)) { ok = true; break; }
+                    } catch (Exception ignored) {
+                        // Try next system dir / next game; label art stays.
+                    }
+                }
+                if (ok) {
+                    got++;
+                    artCache.remove("cover:"
+                        + cachedCoverFile(g).getAbsolutePath());
+                    ui.post(() -> {
+                        try { obj("coverMiss").remove(id); }
+                        catch (Exception ignored) {}
+                        save();
+                    });
+                } else {
+                    missed++;
+                    ui.post(() -> {
+                        try { obj("coverMiss").put(id,
+                            System.currentTimeMillis()); }
+                        catch (Exception ignored) {}
+                        save();
+                    });
+                }
+            }
+            final int fGot = got, fMissed = missed;
+            ui.post(() -> {
+                fetchingCovers = false;
+                if (announce) {
+                    toast(fGot > 0
+                        ? "🖼 " + fGot + " cover(s) downloaded"
+                            + (fMissed > 0 ? ", " + fMissed
+                                + " had no libretro match" : "")
+                            + ". " + cachedCoverCount() + " cached total."
+                        : "No libretro covers matched ("
+                            + fMissed + " tried). Label art stays.");
+                }
+                if (fGot > 0) render();
+                else updatePresentation();
+            });
+        }).start();
+    }
+
+    private void clearCoverCache() {
+        int removed = 0;
+        File[] covers = coversDir().listFiles();
+        if (covers != null) for (File f : covers) if (f.delete()) removed++;
+        File listings = new File(getFilesDir(), "cover-listings");
+        File[] lf = listings.listFiles();
+        if (lf != null) for (File f : lf) f.delete();
+        artCache.keySet().removeIf(k -> k.startsWith("cover:"));
+        coverAttempted.clear();
+        try {
+            state.put("coverMiss", new JSONObject());
+            state.put("coverListingTs", new JSONObject());
+        } catch (Exception ignored) {}
+        save();
+        toast("Cover cache cleared (" + removed + " image(s)).");
+        render();
     }
 
     private void loadArt(ImageView target, String artUri) {
@@ -1143,25 +1444,7 @@ public class MainActivity extends Activity {
             v.setScaleY(focused ? 1.03f : 1f);
         });
         android.widget.FrameLayout thumbWrap = new android.widget.FrameLayout(this);
-        TextView thumb = tv(game.optString("title", "?").substring(0, 1)
-            .toUpperCase(Locale.US), 30, Color.rgb(12, 12, 22), true);
-        thumb.setGravity(Gravity.CENTER);
-        GradientDrawable tbg = new GradientDrawable(
-            GradientDrawable.Orientation.TL_BR, new int[]{accent, darken(accent)});
-        tbg.setCornerRadius(dp(8));
-        thumb.setBackground(tbg);
-        thumbWrap.addView(thumb, new android.widget.FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT));
-        String artUri = game.optString("art", "");
-        if (!artUri.isEmpty()) {
-            ImageView img = new ImageView(this);
-            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            thumbWrap.addView(img, new android.widget.FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-            loadArt(img, artUri);
-        }
+        addArt(thumbWrap, game, false);
         int thumbDp = narrow() || shortScreen() ? 56 : 72;
         card.addView(thumbWrap, new LinearLayout.LayoutParams(dp(thumbDp), dp(thumbDp)));
         LinearLayout texts = col();
@@ -2033,11 +2316,37 @@ public class MainActivity extends Activity {
             body.addView(card, lp);
         }
 
-        // Trophy shelf
-        List<String> trophies = trophyTitles();
-        if (!trophies.isEmpty()) {
+        // Trophy shelf (cover thumbs where cached/local art exists)
+        List<JSONObject> trophyGames = trophyGames();
+        if (!trophyGames.isEmpty()) {
             body.addView(sectionTitle("🏆 Trophy shelf"));
-            body.addView(tv(String.join("   ·   ", trophies), 15, INK, false));
+            android.widget.HorizontalScrollView thsv =
+                new android.widget.HorizontalScrollView(this);
+            LinearLayout trow = row();
+            for (JSONObject tg : trophyGames) {
+                LinearLayout cell = col();
+                cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                cell.setFocusable(true);
+                cell.setClickable(true);
+                cell.setOnClickListener(v -> launchGame(tg));
+                android.widget.FrameLayout tw =
+                    new android.widget.FrameLayout(this);
+                addArt(tw, tg, false);
+                cell.addView(tw, new LinearLayout.LayoutParams(dp(64), dp(80)));
+                TextView tt = tv(tg.optString("title"), 11, INK, false);
+                tt.setGravity(Gravity.CENTER);
+                tt.setMaxLines(2);
+                tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                cell.addView(tt, new LinearLayout.LayoutParams(dp(84),
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.setMargins(dp(4), dp(4), dp(4), dp(4));
+                trow.addView(cell, clp);
+            }
+            thsv.addView(trow);
+            body.addView(thsv);
         }
 
         // Star from library (search)
@@ -2091,6 +2400,21 @@ public class MainActivity extends Activity {
         });
         rebuild.run();
         setContentView(root);
+    }
+
+    private List<JSONObject> trophyGames() {
+        List<JSONObject> out = new ArrayList<>();
+        JSONObject finished = obj("finished");
+        JSONArray names = finished.names();
+        for (int i = 0; names != null && i < names.length(); i++) {
+            String id = names.optString(i);
+            if ("dropped".equals(finished.optString(id))) continue;
+            JSONObject g = gameById(id);
+            if (g != null) out.add(g);
+        }
+        Collections.sort(out, (a, b) -> a.optString("title")
+            .compareToIgnoreCase(b.optString("title")));
+        return out;
     }
 
     private List<String> trophyTitles() {
@@ -3056,22 +3380,37 @@ public class MainActivity extends Activity {
         // Online / RetroAchievements (opt-in, off by default)
         body.addView(sectionTitle("🌐 Online / RetroAchievements"));
         CheckBox onlineBox = new CheckBox(this);
-        onlineBox.setText("Online features (RetroAchievements + Guide browser)");
+        onlineBox.setText("Online features (RetroAchievements + Guide + cover art)");
         onlineBox.setTextColor(INK);
         onlineBox.setTextSize(14);
         onlineBox.setChecked(state.optBoolean("online"));
         onlineBox.setOnCheckedChangeListener((button, checked) -> {
             try { state.put("online", checked); } catch (Exception ignored) {}
             save(); render();
-            toast(checked ? "Online features ON — RA refresh + Guide enabled."
+            toast(checked ? "Online features ON — RA, Guide + covers enabled."
                 : "Online features OFF — zero network calls.");
         });
         body.addView(onlineBox);
         body.addView(tv("Off by default. When on, the app talks only to "
-            + "retroachievements.org (your points/unlocks/progress) and "
-            + "loads guide pages you open. Your RA web API key stays on "
-            + "this device and is never logged or shared.",
+            + "retroachievements.org (your points/unlocks/progress), "
+            + "thumbnails.libretro.com (boxart for your five / Greatest "
+            + "Hits / Continue game — the public source RetroArch uses, "
+            + "no account or key), and loads guide pages you open. Your "
+            + "RA web API key stays on this device and is never logged "
+            + "or shared. Downloaded covers cache on-device and keep "
+            + "showing offline.",
             13, DIM, false));
+        body.addView(tv("🖼 Cover art: " + cachedCoverCount()
+            + " cached on-device"
+            + (state.optBoolean("online") ? ""
+                : " (turn Online on to fetch more)"), 14, INK, true));
+        LinearLayout coverButtons = narrow() ? col() : row();
+        coverButtons.addView(btn("🖼 Refresh covers",
+            v -> maybeFetchCovers(true, true)));
+        coverButtons.addView(tv("  ", 14, DIM, false));
+        coverButtons.addView(btn("Clear cover cache",
+            v -> clearCoverCache()));
+        body.addView(coverButtons);
         EditText raUserInput = new EditText(this);
         raUserInput.setHint("RetroAchievements username");
         raUserInput.setText(state.optString("raUser", ""));
@@ -3238,10 +3577,11 @@ public class MainActivity extends Activity {
         }));
 
         body.addView(sectionTitle("ℹ About"));
-        body.addView(tv("Five at a Time v1.3 · com.soracis.fiveatatime\n"
+        body.addView(tv("Five at a Time v1.4 · com.soracis.fiveatatime\n"
             + "Bookshelf launcher: spines on a shelf, focused box pulls out "
-            + "to its cover. Online features (RetroAchievements + Guide) are "
-            + "opt-in and off by default; offline the app makes zero network "
+            + "to its cover. Online features (RetroAchievements + Guide + "
+            + "libretro cover art) are opt-in and off by default; offline "
+            + "the app makes zero network "
             + "calls. Session time is approximate (launch → return to shelf). "
             + "Done = beaten, ~5 hours, or bounced 3 separate nights.",
             14, DIM, false));
@@ -3420,6 +3760,10 @@ public class MainActivity extends Activity {
                 row.put("tonight",
                     id.equals(state.optString("tonightPickId", "")));
                 row.put("progress01", progress01(g));
+                if (hasCachedCover(g)) {
+                    row.put("coverPath",
+                        cachedCoverFile(g).getAbsolutePath());
+                }
                 row.put("progressText", p.optInt("sessions") == 0
                     ? "Not started yet"
                     : p.optInt("sessions") + " session(s) · ~"
@@ -3455,7 +3799,15 @@ public class MainActivity extends Activity {
             snap.put("libraryCount", library().size());
             snap.put("finishedCount", obj("finished").length());
             JSONArray trophies = new JSONArray();
-            for (String t : trophyTitles()) trophies.put(t);
+            for (JSONObject tg : trophyGames()) {
+                JSONObject to = new JSONObject();
+                to.put("title", tg.optString("title"));
+                if (hasCachedCover(tg)) {
+                    to.put("coverPath",
+                        cachedCoverFile(tg).getAbsolutePath());
+                }
+                trophies.put(to);
+            }
             snap.put("trophies", trophies);
             JSONObject raCache = obj("raCache");
             if (raCache.optInt("points", -1) >= 0
